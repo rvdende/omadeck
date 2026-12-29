@@ -1,4 +1,7 @@
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -197,6 +200,32 @@ class QuickCommandTests(unittest.TestCase):
         with mock.patch.object(mobile_bridge, "_omarchy_bindings", return_value=[]):
             self.assertIsNone(mobile_bridge._quick_command(
                 "open my github notifications and read the first one"))
+
+
+class BindingsCommandTests(unittest.TestCase):
+    """The list is read without the menu ever opening."""
+
+    LINES = "output_binding_records() { echo row; }\n"
+    MENU = "  output_keybindings\nelse\n  echo MENU\nfi\n"
+
+    def ask(self, script):
+        from omarchy_voice import mobile_bridge
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "omarchy-menu-keybindings")
+            path.write_text("#!/bin/bash\n" + script)
+            path.chmod(0o755)
+            command = mobile_bridge._bindings_command(str(path))
+            return command and subprocess.run(command, capture_output=True, text=True, timeout=10).stdout
+
+    def test_a_script_that_can_print_them_is_asked_to(self):
+        self.assertEqual(self.ask(self.LINES + 'if [[ ${1:-} == "--records" ]]; then\n  output_binding_records\nelse\n  echo MENU\nfi\n'), "row\n")
+
+    def test_the_menu_is_cut_off_an_older_one(self):
+        for first in ('$1', '${1:-}'):
+            self.assertEqual(self.ask(self.LINES + f'if [[ {first} == "--print" ]]; then\n' + self.MENU), "row\n")
+
+    def test_one_that_would_open_the_menu_is_left_alone(self):
+        self.assertIsNone(self.ask(self.LINES + "echo MENU\n"))
 
 
 if __name__ == "__main__":

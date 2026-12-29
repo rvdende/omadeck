@@ -2,6 +2,14 @@
 
 What changed in each OmaDeck release. The [GitHub releases](https://github.com/Mohsintl/omadeck/releases) have the full notes.
 
+## [Unreleased]
+
+### Added
+- A Lumen tab for the Lumen video player: a live picture, the title, a timeline that turns into a film strip while you scrub, with Lumen following (slide away from it to zoom in, from the whole video down to single frames), a library of posters to pick videos from, with a series opening to its seasons and episodes, what is left to watch, a page about each film and series with its age rating, genres, plot and cast, and a menu on each to mark it as watched, rename it, give it stars or move it to the trash (choosing one opens Lumen when it is closed), an Open Lumen button while it is closed, a Skip intro button while one plays, and keys for play/pause, skipping, subtitles and fullscreen. Volume and video brightness are one key each: tap the top half for up and the bottom for down, or hold and slide. It works over D-Bus and a socket only you can open, so the player needn't be focused, and nothing is sent while the tab isn't on screen.
+
+### Fixed
+- Saying or typing something OmaDeck has no key for no longer opens Omarchy's keybindings menu on the desktop.
+
 ## [0.6.0] - 2026-11-15
 
 **Upgrading from 0.5.0:** `omadeck update` arrives in this release, so run the update by hand once. In your OmaDeck clone, run `git pull`, then `./install.sh --update`, then `omadeck restart`. After that, `omadeck update` does all three. On iPhone, remove the Home Screen icon and add it again to get the new icon and name.

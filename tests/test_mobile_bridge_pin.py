@@ -33,6 +33,14 @@ from omarchy_voice.mobile_bridge import (
 )
 
 
+def setUpModule():
+    # Phrases with no key of their own would read this desktop's shortcuts.
+    from omarchy_voice import mobile_bridge
+    patch = mock.patch.object(mobile_bridge, "_omarchy_bindings", return_value=[])
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 class MobileBridgePinTests(unittest.TestCase):
     def setUp(self):
         from omarchy_voice.mobile_bridge import (

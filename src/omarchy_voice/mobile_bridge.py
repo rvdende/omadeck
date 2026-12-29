@@ -28,7 +28,9 @@ import io
 import ipaddress
 import json
 import os
+import re
 import secrets
+import select
 import shlex
 import shutil
 import socket
@@ -1672,7 +1674,201 @@ _PWA_HTML = r"""<!DOCTYPE html>
   /* =========================================================================
      LANDSCAPE MODE: Ergonomic Split-Deck Architecture
      ========================================================================= */
+  /* Lumen: what is playing, where in it, and what else there is. */
+  .lumen-now { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .lumen-screen {
+    position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000;
+    /* A short phone gives up some picture before it gives up the keys. */
+    max-height: max(150px, calc(100dvh - 684px));
+    border-radius: var(--radius-md); overflow: hidden;
+    display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center;
+  }
+  .lumen-screen img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .lumen-screen span { padding: 0 24px; text-align: center; font-size: 0.86rem; line-height: 1.4; color: #b4b4c0; }
+  .lumen-skip {
+    position: absolute; right: 10px; bottom: 10px; min-height: 44px; padding: 0 18px;
+    border: 0; border-radius: var(--radius-sm); background: rgba(255, 255, 255, 0.92); color: #111;
+    font: inherit; font-size: 0.86rem; font-weight: 700; cursor: pointer; touch-action: manipulation;
+  }
+  .lumen-skip[hidden], .lumen-launch[hidden] { display: none; }
+  .lumen-launch { min-height: 44px; padding: 0 18px; }
+  .lumen-launch:disabled { opacity: 0.6; }
+  .lumen-list .lumen-launch { display: block; margin: 0 auto; }
+  .lumen-about { display: flex; flex-direction: column; min-width: 0; padding: 0 3px; }
+  .lumen-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .lumen-title {
+    flex: 1; min-width: 0; font-size: 0.95rem; font-weight: 700; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .lumen-button {
+    flex: none; min-height: 34px; padding: 0 14px; border-radius: var(--radius-sm);
+    background: var(--deck-key); border: 1px solid var(--border); box-shadow: var(--key-shadow);
+    color: var(--text); font: inherit; font-size: 0.78rem; font-weight: 600;
+    cursor: pointer; touch-action: manipulation;
+  }
+  /* Where the video is: a plain bar, and while a finger drags along it a strip
+     of film. Along that is where, away from it zooms in. */
+  .lumen-scrub {
+    --at: 0%; position: relative; height: 28px; margin-top: 7px;
+    cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  }
+  /* A finger needs more room than the bar takes. */
+  .lumen-scrub::before { content: ''; position: absolute; inset: -7px 0 -10px; }
+  .lumen-scrub i, .lumen-scrub b { position: absolute; top: 50%; pointer-events: none; }
+  .lumen-scrub i { left: 0; right: 0; height: 4px; margin-top: -2px; }
+  .lumen-scrub i::before, .lumen-scrub i::after { content: ''; position: absolute; inset: 0; border-radius: 2px; background: var(--text); opacity: 0.3; }
+  .lumen-scrub i::after { right: auto; width: var(--at); background: var(--accent); opacity: 1; }
+  .lumen-scrub b {
+    left: var(--at); width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+    background: var(--accent); transition: transform 0.12s;
+  }
+  .lumen-scrub.held b { transform: scale(1.3); }
+  .lumen-scrub[aria-disabled="true"] { opacity: 0.4; }
+  .lumen-scrub[aria-disabled="true"] b { display: none; }
+  /* The film stands on the bar's lower edge and takes the title's place. */
+  .lumen-scrub canvas {
+    position: absolute; left: 0; bottom: 0; width: 100%; height: 66px; border-radius: 6px; background: #101010;
+    visibility: hidden; opacity: 0; pointer-events: none;
+  }
+  .lumen-about.scrubbing .lumen-heading { visibility: hidden; }
+  /* Gone at once, as time in it snaps back to the whole video. */
+  .lumen-about.scrubbing canvas { visibility: visible; opacity: 1; transition: opacity 0.12s; }
+  .lumen-times {
+    display: grid; grid-template-columns: 1fr auto 1fr; align-items: baseline; margin-top: 4px;
+    font-size: 0.74rem; font-variant-numeric: tabular-nums; color: var(--text-muted);
+  }
+  /* One key in two halves, up over down. Held, it is a slider. */
+  #lumen-player .btn-grid-4 { grid-auto-rows: minmax(88px, auto); }
+  .lumen-level {
+    padding: 0; gap: 0; overflow: hidden; touch-action: none;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  }
+  .lumen-level:hover, .lumen-level:active { transform: none; background: var(--deck-key); }
+  .lumen-level button {
+    flex: 1; width: 100%; min-height: 0; padding: 0; border: 0; background: none; color: inherit;
+    display: flex; align-items: center; justify-content: center; cursor: pointer; touch-action: none;
+  }
+  .lumen-level button:first-child { padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+  .lumen-level button:last-of-type { padding-top: 8px; }
+  .lumen-level button:active { background: var(--active-bg); }
+  .lumen-level .label {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    padding: 0 5px; background: var(--deck-key); opacity: 1; pointer-events: none;
+  }
+  #lumen-fullscreen.on { background: var(--active-bg); border-color: var(--active-border); }
+  .lumen-slider {
+    position: fixed; z-index: 90; width: 64px; border-radius: 18px; overflow: visible; pointer-events: none;
+    background: var(--surface); border: 1px solid var(--active-border); box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55);
+  }
+  .lumen-slider[hidden] { display: none; }
+  .lumen-slider i { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 17px; background: var(--accent); opacity: 0.55; }
+  /* The video's own brightness. */
+  .lumen-slider b { position: absolute; left: 10px; right: 10px; height: 2px; background: var(--text); opacity: 0.6; }
+  .lumen-slider output {
+    position: absolute; left: 50%; bottom: calc(100% + 34px); transform: translateX(-50%); white-space: nowrap;
+    padding: 6px 12px; border-radius: 999px; background: var(--surface); border: 1px solid var(--active-border);
+    color: var(--text); font-size: 0.86rem; font-weight: 700; font-variant-numeric: tabular-nums;
+  }
+  .lumen-times b { font-size: 0.92rem; color: var(--text); }
+  .lumen-times span:last-child { text-align: right; }
+  #lumen-library { flex: 1 1 0; min-height: 0; }
+  #lumen-player[hidden], #lumen-library[hidden] { display: none; }
+  .lumen-list { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .lumen-list h4 { margin: 12px 3px 4px; font-size: 0.78rem; font-weight: 700; color: var(--text-muted); }
+  .lumen-list h4:first-child { margin-top: 2px; }
+  .lumen-list p { margin: 24px 16px; text-align: center; font-size: 0.86rem; line-height: 1.5; color: var(--text-muted); }
+  .lumen-item {
+    display: block; width: 100%; min-height: 44px; padding: 10px; text-align: left;
+    background: transparent; border: 1px solid transparent; border-radius: var(--radius-sm);
+    color: var(--text); font: inherit; font-size: 0.88rem; line-height: 1.3; overflow-wrap: anywhere;
+    cursor: pointer; touch-action: manipulation;
+  }
+  .lumen-item:active { background: var(--deck-key-active); }
+  .lumen-item.current { background: var(--active-bg); border-color: var(--active-border); font-weight: 700; }
+  /* Posters: three across on a phone, two of an episode's wide pictures. */
+  .lumen-shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 14px 10px; padding: 6px 3px 14px; }
+  .lumen-shelf.wide { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  .lumen-cell { position: relative; min-width: 0; }
+  .lumen-card {
+    display: block; width: 100%; min-width: 0; padding: 0; border: 0; background: none; color: var(--text);
+    font: inherit; text-align: center; cursor: pointer; touch-action: manipulation;
+  }
+  .lumen-poster {
+    position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden;
+    aspect-ratio: 2 / 3; border-radius: 4px; background: var(--surface-active);
+  }
+  .lumen-shelf.wide .lumen-poster { aspect-ratio: 16 / 9; }
+  .lumen-poster svg { width: 38%; max-width: 48px; fill: none; stroke: var(--text-muted); stroke-width: 1.5; }
+  .lumen-poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .lumen-poster em {
+    position: absolute; top: 4px; right: 4px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px;
+    background: var(--accent); color: var(--accent-fg); font-size: 0.72rem; font-style: normal; font-weight: 700; line-height: 22px;
+  }
+  /* The stars it was given, and in the other corner what else can be done. */
+  .lumen-poster i {
+    position: absolute; left: 4px; bottom: 4px; height: 20px; padding: 0 7px; border-radius: 10px;
+    background: rgba(9, 9, 12, 0.82); color: #f4f4f7; font-size: 0.68rem; font-style: normal; font-weight: 600; line-height: 20px;
+  }
+  .lumen-corner { position: absolute; top: 0; left: 0; right: 0; aspect-ratio: 2 / 3; pointer-events: none; }
+  .lumen-shelf.wide .lumen-corner { aspect-ratio: 16 / 9; }
+  .lumen-more {
+    position: absolute; right: 0; bottom: 0; width: 44px; height: 44px; padding: 0; border: 0; background: none;
+    display: flex; align-items: flex-end; justify-content: flex-end; pointer-events: auto; cursor: pointer; touch-action: manipulation;
+  }
+  .lumen-more svg { width: 28px; height: 28px; margin: 3px; padding: 5px; border-radius: 14px; background: rgba(9, 9, 12, 0.82); fill: #f4f4f7; }
+  .lumen-more:active svg { background: #3a3a48; }
+  .lumen-more:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 10px; }
+  .lumen-menu h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lumen-choices { display: flex; flex-direction: column; }
+  .lumen-choices[hidden], .lumen-choices [hidden], .lumen-menu .ks-actions[hidden] { display: none; }
+  .lumen-choices > button {
+    min-height: 48px; padding: 0 4px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text);
+    font: inherit; font-size: 0.95rem; text-align: left; cursor: pointer; touch-action: manipulation;
+  }
+  .lumen-choices > button:active { background: var(--surface-active); }
+  .lumen-choices > button.danger { margin-top: 6px; border-top: 1px solid var(--border); border-radius: 0; color: var(--status-danger); }
+  .lumen-stars { display: flex; align-items: center; justify-content: space-between; min-height: 56px; padding: 0 4px; }
+  .lumen-stars div { --at: 0%; position: relative; width: 220px; height: 44px; cursor: pointer; touch-action: none; }
+  .lumen-stars i { position: absolute; inset: 0 auto 0 0; display: flex; align-items: center; overflow: hidden; }
+  .lumen-stars i:last-child { width: var(--at); }
+  .lumen-stars svg { flex: none; width: 44px; height: 38px; padding: 0 3px; fill: var(--text); opacity: 0.2; }
+  .lumen-stars i:last-child svg { fill: var(--accent); opacity: 1; }
+  .lumen-stars output { font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .lumen-card:active .lumen-poster { opacity: 0.7; }
+  .lumen-card:focus-visible { outline: none; }
+  .lumen-card.current .lumen-poster, .lumen-card:focus-visible .lumen-poster { box-shadow: 0 0 0 2px var(--chassis), 0 0 0 4px var(--accent); }
+  .lumen-card b, .lumen-card small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lumen-card b { margin-top: 6px; font-size: 0.8rem; font-weight: 500; line-height: 1.3; }
+  .lumen-card.current b { font-weight: 700; }
+  .lumen-card small { min-height: 1.3em; font-size: 0.72rem; line-height: 1.3; color: var(--text-muted); }
+  .lumen-shelf.wide small { display: none; }
+  .lumen-list .lumen-credit { margin: 4px 0 10px; font-size: 0.74rem; }
+  /* The page of a film or series, above its seasons. */
+  .lumen-about { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px 14px; padding: 6px 3px 10px; font-size: 0.86rem; line-height: 1.45; overflow-wrap: anywhere; }
+  .lumen-about > div { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+  .lumen-about > .all { grid-column: 1 / 3; }
+  .lumen-about [hidden] { display: none !important; }
+  .lumen-about .lumen-poster { align-self: start; }
+  .lumen-about h3 { margin: 0; font-size: 1.1rem; line-height: 1.25; }
+  .lumen-about .facts { display: flex; flex-wrap: wrap; gap: 3px 10px; color: var(--text-muted); }
+  .lumen-about .facts .age { padding: 0 6px; border: 1px solid var(--text-muted); border-radius: 3px; }
+  .lumen-about .genres, .lumen-about .more-soon, .lumen-about dd { color: var(--text-muted); }
+  .lumen-about .does { display: flex; align-items: center; gap: 4px; }
+  .lumen-about .play { min-width: 96px; background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .lumen-about .lumen-more { position: static; align-items: center; justify-content: center; }
+  .lumen-about .lumen-more svg { background: none; fill: var(--text); }
+  .lumen-about dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px 12px; margin: 0; }
+  .lumen-about dt, .lumen-about dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lumen-about dd { font-size: 0.78rem; }
+  .lumen-credit a { color: inherit; }
+  #lumen-library-back { min-width: 44px; padding: 0; font-size: 1.1rem; line-height: 1; }
+
   @media (orientation: landscape) and (min-width: 540px) {
+    .lumen-now { flex-direction: row; gap: 12px; }
+    .lumen-screen { width: 46%; max-height: none; flex: none; }
+    .lumen-about { flex: 1; justify-content: center; }
+    #lumen-player .btn-grid-5 { flex: 1; min-height: 0; }
+    #lumen-player .btn-grid-4 { flex: 1.4; min-height: 56px; grid-auto-rows: auto; }
     .app-shell {
       max-width: 100%;
       width: 100%;
@@ -3395,6 +3591,32 @@ _PWA_HTML = r"""<!DOCTYPE html>
   </div>
 </div>
 
+<!-- What can be done with a card of Lumen's library: the same menu as in Lumen
+     itself, in the same words and order. What changes there changes here. -->
+<div class="key-sheet-back" id="lumen-menu-back" hidden>
+  <form class="key-sheet lumen-menu" id="lumen-menu" role="dialog" aria-modal="true" aria-labelledby="lumen-menu-title">
+    <h2 id="lumen-menu-title"></h2>
+    <div class="lumen-choices" id="lumen-menu-choices">
+      <button type="button" id="lumen-menu-watched">Mark as watched</button>
+      <button type="button" id="lumen-menu-rename">Rename</button>
+      <div class="lumen-stars"><div id="lumen-menu-stars" role="slider" tabindex="0" aria-label="Rating" aria-valuemin="0" aria-valuemax="5"></div><output id="lumen-menu-given"></output></div>
+      <button type="button" id="lumen-menu-unrate">Remove the rating</button>
+      <button type="button" id="lumen-menu-poster">Put the old poster back</button>
+      <button type="button" class="danger" id="lumen-menu-delete">Delete</button>
+    </div>
+    <div class="ks-group" id="lumen-menu-naming" hidden>
+      <input type="text" id="lumen-menu-name" maxlength="200" autocomplete="off" spellcheck="false" enterkeyhint="done" aria-label="Rename">
+      <p class="ks-help">The file keeps its own name. Leave this empty to go back to that.</p>
+    </div>
+    <p class="ks-help" id="lumen-menu-warning" hidden></p>
+    <div class="ks-actions" id="lumen-menu-actions" hidden>
+      <span class="grow"></span>
+      <button type="button" class="cancel" id="lumen-menu-cancel">Cancel</button>
+      <button type="submit" class="save" id="lumen-menu-do"></button>
+    </div>
+  </form>
+</div>
+
 <!-- Settings Modal -->
 <!-- Make or change a tab or a key of your own -->
 <div class="key-sheet-back" id="key-sheet-back" hidden>
@@ -3963,7 +4185,7 @@ _PWA_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="edit-bar" id="edit-bar" hidden></div>
 
-    <!-- Top Hardware Profile Switcher Bar (5 Profiles: Desk, Code, Media, Web, Custom) -->
+    <!-- Top Hardware Profile Switcher Bar (6 Profiles: Desk, Code, Media, Web, Lumen, Custom) -->
     <div class="deck-profile-bar" id="deck-profile-bar">
       <button class="profile-pill active" data-profile="desk">
         <svg class="icon-svg" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line></svg>
@@ -3980,6 +4202,10 @@ _PWA_HTML = r"""<!DOCTYPE html>
       <button class="profile-pill" data-profile="web">
         <svg class="icon-svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
         <span>Web</span>
+      </button>
+      <button class="profile-pill" data-profile="lumen">
+        <svg class="icon-svg" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"></rect><polygon points="10 8 16 12 10 16 10 8"></polygon></svg>
+        <span>Lumen</span>
       </button>
       <button class="profile-pill" data-profile="custom">
         <svg class="icon-svg" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
@@ -4278,7 +4504,75 @@ _PWA_HTML = r"""<!DOCTYPE html>
       </section>
     </div>
 
-    <!-- PROFILE 5: UTILS & SYSTEM (System Tools: btop, T3 Dashboard, Lazygit, Docker, Terminator, Zen Mode) -->
+    <!-- PROFILE 5: LUMEN (the video player). Runs over D-Bus, so Lumen needn't be focused. -->
+    <div class="profile-view" id="profile-lumen" data-profile-section="lumen" style="display: none;">
+      <section class="control-section" id="lumen-player">
+        <div class="lumen-now">
+          <div class="lumen-screen"><img id="lumen-frame" alt="" hidden><span id="lumen-message">Connecting…</span><button class="lumen-button lumen-launch" id="lumen-launch" type="button" hidden>Open Lumen</button><button class="lumen-skip" id="lumen-skip" type="button" data-cmd="lumen skip intro" hidden>Skip intro</button></div>
+          <div class="lumen-about">
+            <div class="lumen-heading">
+              <span class="lumen-title" id="lumen-title">Lumen</span>
+              <button class="lumen-button" id="lumen-library-open" type="button">Library</button>
+            </div>
+            <div class="lumen-scrub" id="lumen-scrub" role="slider" tabindex="0" aria-label="Position in the video" aria-valuemin="0" aria-disabled="true"><i></i><b></b><canvas id="lumen-film"></canvas></div>
+            <div class="lumen-times"><span id="lumen-from">0:00</span><b id="lumen-position">0:00</b><span id="lumen-to">0:00</span></div>
+          </div>
+        </div>
+        <div class="btn-grid-5">
+          <button class="chip" id="lumen-previous" data-cmd="lumen previous" title="Previous Video">
+            <svg class="icon icon-svg" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5"></line></svg>
+            <span class="label">Previous</span>
+          </button>
+          <button class="chip" data-cmd="lumen back" title="Back 10 Seconds">
+            <svg class="icon icon-svg" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"></path></svg>
+            <span class="label">10 s</span>
+          </button>
+          <button class="chip" id="lumen-play" data-cmd="lumen play pause" title="Play / Pause Lumen">
+            <svg class="icon icon-svg" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+            <span class="label">Play</span>
+          </button>
+          <button class="chip" data-cmd="lumen forward" title="Forward 10 Seconds">
+            <svg class="icon icon-svg" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.5 15a9 9 0 1 1-2.1-9.4L23 10"></path></svg>
+            <span class="label">10 s</span>
+          </button>
+          <button class="chip" id="lumen-next" data-cmd="lumen next" title="Next Video">
+            <svg class="icon icon-svg" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg>
+            <span class="label">Next</span>
+          </button>
+        </div>
+        <div class="btn-grid-4">
+          <button class="chip" id="lumen-subtitles" data-cmd="lumen subtitles" title="Subtitles On / Off">
+            <svg class="icon icon-svg" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M7 15h5M15 15h2M7 11h2M12 11h5"></path></svg>
+            <span class="label">Subtitles</span>
+          </button>
+          <div class="chip lumen-level" id="lumen-volume" data-level="volume" role="group" aria-label="Volume" title="Volume: tap, or hold and slide">
+            <button type="button" data-cmd="lumen volume up" aria-label="Volume up"><svg class="icon icon-svg" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 15 12 9 18 15"></polyline></svg></button>
+            <span class="label">Volume</span>
+            <button type="button" data-cmd="lumen volume down" aria-label="Volume down"><svg class="icon icon-svg" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
+          </div>
+          <div class="chip lumen-level" id="lumen-brightness" data-level="brightness" role="group" aria-label="Brightness" title="Brightness: tap, or hold and slide">
+            <button type="button" data-cmd="lumen brightness up" aria-label="Brightness up"><svg class="icon icon-svg" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 15 12 9 18 15"></polyline></svg></button>
+            <span class="label">Brightness</span>
+            <button type="button" data-cmd="lumen brightness down" aria-label="Brightness down"><svg class="icon icon-svg" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
+          </div>
+          <button class="chip" id="lumen-fullscreen" data-cmd="lumen fullscreen" title="Lumen Fullscreen On / Off">
+            <svg class="icon icon-svg" viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"></path></svg>
+            <span class="label">Fullscreen</span>
+          </button>
+        </div>
+      </section>
+      <section class="control-section" id="lumen-library" hidden>
+        <div class="lumen-heading">
+          <button class="lumen-button" id="lumen-library-back" type="button" aria-label="Back" hidden>‹</button>
+          <span class="lumen-title" id="lumen-library-title">Library</span>
+          <button class="lumen-button" id="lumen-library-close" type="button">Close</button>
+        </div>
+        <div class="lumen-list" id="lumen-list"></div>
+      </section>
+      <div class="lumen-slider" id="lumen-slider" aria-hidden="true" hidden><output id="lumen-level-text"></output><i></i><b></b></div>
+    </div>
+
+    <!-- PROFILE 6: UTILS & SYSTEM (System Tools: btop, T3 Dashboard, Lazygit, Docker, Terminator, Zen Mode) -->
     <div class="profile-view" id="profile-custom" data-profile-section="custom" style="display: none;">
       <section class="control-section">
         <div class="section-header">
@@ -5375,6 +5669,7 @@ function setProfile(profName) {
   document.querySelectorAll('.profile-view').forEach(s => {
     s.style.display = (s.dataset.profileSection === profName) ? 'flex' : 'none';
   });
+  document.dispatchEvent(new Event('deck-tab'));
 }
 
 profileTabs.forEach(tab => {
@@ -5384,6 +5679,1044 @@ profileTabs.forEach(tab => {
 // Restore saved profile
 const savedProfile = localStorage.getItem('oma-deck-profile') || 'desk';
 setProfile(savedProfile);
+
+// --- Lumen: what is playing ---
+// One long answer to /lumen/feed carries it all: records of a letter, a length
+// and that many bytes. S is the state as JSON, F a frame as JPEG, T a picture
+// for the strip, P a sign of life. It is only open while the tab is on screen.
+(() => {
+  const el = id => document.getElementById('lumen-' + id);
+  const tab = document.getElementById('profile-lumen');
+  const player = el('player'), library = el('library'), list = el('list');
+  const frame = el('frame'), message = el('message'), scrub = el('scrub'), film = el('film');
+  const PLAY = el('play').querySelector('svg').innerHTML;
+  const PAUSE = '<rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect>';
+  let state = null, feed = null, retry = null, frameUrl = '', sentTo = null, listed = null, opening = 0;
+
+  const shown = () => tab.style.display !== 'none' && !document.hidden && Boolean(TOKEN);
+  const clock = ms => {
+    const s = Math.floor(ms / 1000), two = n => String(n).padStart(2, '0'), h = Math.floor(s / 3600);
+    return (h ? h + ':' + two(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + two(s % 60);
+  };
+
+  function say(text) {
+    message.textContent = text;
+    frame.hidden = Boolean(text) || !frameUrl;
+  }
+
+  // Every button that opens Lumen, here and in an empty library.
+  function paintLaunch() {
+    const wait = Date.now() < opening;
+    tab.querySelectorAll('.lumen-launch').forEach(b => {
+      b.disabled = wait;
+      b.textContent = wait ? 'Opening…' : 'Open Lumen';
+    });
+  }
+
+  async function launch() {
+    if (Date.now() < opening) return;
+    // It takes a moment to start; a second tap would open a second one.
+    opening = Date.now() + 8000;
+    paintLaunch();
+    setTimeout(paintLaunch, 8100);
+    if (!await ask('open')) { opening = 0; paintLaunch(); }
+  }
+
+  // The timeline: a plain bar, and a strip of film while a finger drags along
+  // it. Lumen's window has the same one (Filmstrip.qml), with the same sums, so
+  // a change here belongs there too. `from` and `span` are what it shows, in
+  // ms: all of the video unless a finger stretches it.
+  const EDGE = 6, pen = film.getContext('2d');
+  const strip = {from: 0, span: 1, now: 0, finger: null, step: 0, painting: false, asking: null};
+  const pictures = new Map();
+
+  const total = () => Math.max(1, (state && state.duration) || 0);
+  const perFrame = () => (state && state.frame) || 40;
+  const smallest = () => Math.max(20, (film.clientHeight - 2 * EDGE) * 0.75);
+  const fine = ms => clock(ms) + (strip.span < 30000 ? '.' + String(Math.floor(ms % 1000 / 10)).padStart(2, '0') : '');
+
+  function tiles() {
+    const width = scrub.clientWidth, frame = perFrame();
+    // Each step is half the last, so its pictures are used again.
+    const step = Math.max(0, Math.ceil(Math.log2(smallest() * strip.span / (Math.max(1, width) * frame)) - 1e-6));
+    const interval = frame * 2 ** step, list = [];
+    for (let i = Math.floor(strip.from / interval + 1e-6); i * interval < strip.from + strip.span && list.length < 40; i++)
+      list.push({time: Math.round(i * interval), x: (i * interval - strip.from) / strip.span * width});
+    return {step, interval, list, size: interval / strip.span * width, enough: step ? interval / 3 : frame / 2 + 1};
+  }
+
+  function nearest(time) {
+    const exact = pictures.get(time);
+    if (exact) return exact.image;
+    let best = null, off = Infinity;
+    pictures.forEach((p, at) => { if (Math.abs(at - time) < off) { off = Math.abs(at - time); best = p.image; } });
+    return best;
+  }
+
+  function drawFilm() {
+    const width = film.clientWidth, height = film.clientHeight, dots = window.devicePixelRatio || 1;
+    if (film.width !== Math.round(width * dots) || film.height !== Math.round(height * dots)) {
+      film.width = Math.round(width * dots);
+      film.height = Math.round(height * dots);
+    }
+    pen.setTransform(dots, 0, 0, dots, 0, 0);
+    pen.fillStyle = '#101010';
+    pen.fillRect(0, 0, width, height);
+    if (state && state.duration) {
+      const {list, size} = tiles(), high = height - 2 * EDGE;
+      list.forEach(({time, x}) => {
+        const image = nearest(time), wide = size - 2;
+        if (image) {
+          const scale = Math.max(wide / image.width, high / image.height), w = wide / scale, h = high / scale;
+          pen.drawImage(image, (image.width - w) / 2, (image.height - h) / 2, w, h, x + 1, EDGE, wide, high);
+        }
+        pen.fillStyle = '#5a5a5a';
+        for (let i = 0; i < 6; i++) {
+          const at = x + (i + 0.5) * size / 6 - 2;
+          pen.fillRect(at, 1.5, 4, 3);
+          pen.fillRect(at, height - 4.5, 4, 3);
+        }
+      });
+      const needle = Math.max(0, Math.min(1, (strip.now - strip.from) / strip.span)) * width;
+      pen.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      pen.fillRect(needle, 0, width - needle, height);
+      const at = Math.max(0, Math.min(width - 4, needle - 2));
+      pen.fillStyle = 'rgba(0, 0, 0, 0.6)';
+      pen.fillRect(at - 1, 0, 6, height);
+      pen.fillStyle = getComputedStyle(scrub).getPropertyValue('--accent') || '#fff';
+      pen.fillRect(at, 0, 4, height);
+    }
+  }
+
+  function drawStrip() {
+    strip.painting = false;
+    if (!scrub.clientWidth) return;
+    const scrubbing = Boolean(strip.finger && strip.finger.moved);
+    if (scrubbing) drawFilm();
+    scrub.parentElement.classList.toggle('scrubbing', scrubbing);
+    scrub.classList.toggle('held', Boolean(strip.finger));
+    scrub.style.setProperty('--at', Math.max(0, Math.min(100, strip.now / total() * 100)) + '%');
+    el('from').textContent = fine(strip.from);
+    el('position').textContent = fine(strip.now);
+    el('to').textContent = fine(state && state.duration ? strip.from + strip.span : 0);
+    scrub.setAttribute('aria-valuemax', Math.round(total()));
+    scrub.setAttribute('aria-valuenow', Math.round(strip.now));
+    scrub.setAttribute('aria-valuetext', clock(strip.now));
+    askSoon();
+  }
+  function paintStrip() {
+    if (strip.painting) return;
+    strip.painting = true;
+    requestAnimationFrame(drawStrip);
+  }
+
+  // Pictures it hasn't got, a few times a second, from the finger outwards.
+  let asked = '';
+  function askSoon() {
+    if (strip.asking) return;
+    strip.asking = setTimeout(async () => {
+      strip.asking = null;
+      if (!state || !state.open || !state.duration || !state.frame || !shown() || !scrub.clientWidth) return;
+      const {list, interval, step, enough} = tiles();
+      const times = list.map(t => t.time).filter(t => !pictures.has(t) || pictures.get(t).early > enough);
+      const middle = strip.finger ? strip.now : 0;
+      times.sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle));
+      const key = state.id + step + ':' + times.join();
+      if (!times.length || key === asked) return;
+      asked = key;
+      await ask('pictures', {times, tolerance: step ? Math.floor(interval / 3) : 0}, true);
+    }, 90);
+  }
+
+  async function keepPicture(bytes) {
+    const about = new DataView(bytes.buffer, bytes.byteOffset, 28);
+    const id = String.fromCharCode(...bytes.subarray(0, 16)).trim();
+    const time = Number(about.getBigUint64(16)), early = about.getUint32(24);
+    let image;
+    try { image = await createImageBitmap(new Blob([bytes.subarray(28)], {type: 'image/jpeg'})); } catch (e) { return; }
+    if (!state || state.id !== id) { image.close(); return; }
+    const old = pictures.get(time);
+    if (old) old.image.close();
+    pictures.set(time, {image, early});
+    if (pictures.size > 600) {
+      const first = pictures.keys().next().value;
+      pictures.get(first).image.close();
+      pictures.delete(first);
+    }
+    paintStrip();
+  }
+
+  function forgetPictures() {
+    pictures.forEach(p => p.image.close());
+    pictures.clear();
+    asked = '';
+  }
+
+  function paintScrub(ms) {
+    strip.now = ms;
+    if (!strip.finger) { strip.from = 0; strip.span = total(); }
+    paintStrip();
+  }
+
+  function clearFrame() {
+    if (frameUrl) URL.revokeObjectURL(frameUrl);
+    frameUrl = '';
+    frame.removeAttribute('src');
+    delete frame.dataset.busy;
+    frame.hidden = true;
+  }
+
+  function paintState(next) {
+    const before = state;
+    state = next;
+    if (!before || before.id !== next.id || !next.open) { forgetPictures(); letGo(); }
+    if (next.open) opening = 0;
+    // A message means one is open that can't be shown here.
+    el('launch').hidden = next.open || Boolean(next.message);
+    paintLaunch();
+    if (!next.open) {
+      clearFrame();
+      say(next.message || "Lumen isn't open.");
+    } else if (next.problem === 'unplayable' || next.problem === 'missing') {
+      say("Lumen can't play this video.");
+    } else if (!next.title) {
+      say('Choose something from the library.');
+    } else {
+      if (before && before.id !== next.id) clearFrame();
+      say('');
+    }
+    el('title').textContent = next.title || 'Lumen';
+    el('skip').hidden = !next.open || !next.intro;
+    scrub.setAttribute('aria-disabled', String(!next.duration));
+    // Just let go of: hold still until the player has got there.
+    if (sentTo && (Math.abs((next.position || 0) - sentTo.ms) < 2000 || Date.now() > sentTo.until)) sentTo = null;
+    if (!strip.finger && !sentTo) paintScrub(next.position || 0);
+    el('play').querySelector('svg').innerHTML = next.playing ? PAUSE : PLAY;
+    el('play').querySelector('.label').textContent = next.playing ? 'Pause' : 'Play';
+    el('previous').classList.toggle('off', !next.previous);
+    el('next').classList.toggle('off', !next.next);
+    el('subtitles').classList.toggle('off', next.subtitles !== 'on');
+    el('fullscreen').classList.toggle('on', Boolean(next.fullscreen));
+    el('fullscreen').setAttribute('aria-pressed', String(Boolean(next.fullscreen)));
+    if (!library.hidden && listed !== next.library + '|' + next.id) loadLibrary();
+  }
+
+  function paintFrame(bytes) {
+    // Still drawing the last one: skip this, there is another right behind.
+    if (frame.dataset.busy) return;
+    const url = URL.createObjectURL(new Blob([bytes], {type: 'image/jpeg'}));
+    const old = frameUrl;
+    frame.dataset.busy = '1';
+    const done = () => { delete frame.dataset.busy; if (old) URL.revokeObjectURL(old); };
+    frame.onload = done;
+    frame.onerror = done;
+    frameUrl = url;
+    frame.src = url;
+    frame.hidden = Boolean(message.textContent);
+  }
+
+  // Hands over each record of an answer, and says when it has caught up.
+  async function readRecords(answer, each, caughtUp) {
+    const reader = answer.body.getReader();
+    let kept = new Uint8Array(0);
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) return;
+      const all = new Uint8Array(kept.length + value.length);
+      all.set(kept); all.set(value, kept.length);
+      let at = 0;
+      while (all.length - at >= 5) {
+        const size = new DataView(all.buffer, at + 1, 4).getUint32(0);
+        if (all.length - at < 5 + size) break;
+        each(String.fromCharCode(all[at]), all.subarray(at + 5, at + 5 + size));
+        at += 5 + size;
+      }
+      caughtUp();
+      kept = all.slice(at);
+    }
+  }
+
+  async function watch() {
+    clearTimeout(retry);
+    retry = null;
+    if (feed || !shown()) return;
+    const mine = feed = new AbortController();
+    try {
+      const r = await fetch('/lumen/feed', {headers, signal: mine.signal, cache: 'no-store'});
+      if (checkAuth(r) || !r.ok || !r.body) throw new Error('no feed');
+      let picture = null;
+      await readRecords(r, (kind, body) => {
+        if (kind === 'S') paintState(JSON.parse(new TextDecoder().decode(body)));
+        else if (kind === 'F') picture = body.slice();
+        else if (kind === 'T' && body.length > 28) keepPicture(body.slice());
+      }, () => {
+        if (picture) paintFrame(picture);
+        picture = null;
+      });
+    } catch (e) {
+      if (!mine.signal.aborted && !state) say("Can't reach the desktop.");
+    }
+    if (feed === mine) feed = null;
+    if (shown() && !feed) retry = setTimeout(watch, 2000);
+  }
+
+  function follow() {
+    if (shown()) { watch(); fetchCards(); return; }
+    stopCards();
+    clearTimeout(retry);
+    retry = null;
+    if (feed) { const old = feed; feed = null; old.abort(); }
+  }
+
+  async function ask(action, more, quiet) {
+    if (!quiet) haptic(8);
+    try {
+      const r = await fetch('/lumen', {method: 'POST', headers, body: JSON.stringify({action, ...more})});
+      if (checkAuth(r)) return false;
+      const d = await r.json();
+      if (d.reply) addMsg('oma', d.reply);
+      return Boolean(d.ok);
+    } catch (e) {
+      addMsg('sys', 'Error: ' + e);
+      return false;
+    }
+  }
+
+  async function loadLibrary() {
+    listed = state ? state.library + '|' + state.id : null;
+    let videos = [], note = '';
+    try {
+      const r = await fetch('/lumen/library', {headers});
+      if (checkAuth(r)) return;
+      const d = await r.json();
+      videos = d.videos || [];
+      note = d.error || '';
+      // A Lumen from before the posters has only the list.
+      shelf = videos.length && d.shelf || null;
+      edits = d.edits === true;
+      paged = d.pages === true;
+    } catch (e) { note = "Can't reach the desktop."; shelf = null; }
+    if (library.hidden) return;
+    if (shelf) { fillShelf(trail.map(c => c.key), null); return; }
+    trail = [];
+    paintHeading();
+    const scroll = list.scrollTop, first = !list.childElementCount;
+    list.textContent = '';
+    let group = null;
+    videos.forEach(v => {
+      if (v.group !== group) {
+        group = v.group;
+        const h = document.createElement('h4');
+        h.textContent = group;
+        list.appendChild(h);
+      }
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'lumen-item';
+      b.textContent = v.label;
+      b.setAttribute('aria-label', v.title);
+      if (state && state.id === v.id) { b.classList.add('current'); b.setAttribute('aria-current', 'true'); }
+      b.addEventListener('click', async () => { if (await ask('play', {id: v.id})) closeLibrary(); });
+      list.appendChild(b);
+    });
+    if (!videos.length) {
+      const p = document.createElement('p');
+      p.textContent = note || 'No videos yet. On the desktop, right-click a folder in Files and choose Open With, then Lumen.';
+      list.appendChild(p);
+      if (state && !state.open && !state.message) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'lumen-button lumen-launch';
+        b.addEventListener('click', launch);
+        list.appendChild(b);
+        paintLaunch();
+      }
+    }
+    const now = list.querySelector('.current');
+    if (first && now) now.scrollIntoView({block: 'center'}); else list.scrollTop = scroll;
+  }
+
+  function closeLibrary() {
+    closeMenu();
+    library.hidden = true;
+    player.hidden = false;
+    stopCards();
+    stopPage();
+  }
+
+  // --- the library as posters: series and films, then seasons, then episodes ---
+  const MARKS = {
+    film: '<path d="M4 4h16v16H4zM8 4v16M16 4v16M4 8h4M4 12h4M4 16h4M16 8h4M16 12h4M16 16h4"/>',
+    folder: '<path d="M3 6h6l2 2h10v11H3z"/>',
+    series: '<path d="M3 5h18v12H3zM8 20h8"/>',
+  };
+  const STARS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.5l3.2 7 7.6.9-5.6 5.2 1.5 7.5L12 18.4l-6.7 3.7 1.5-7.5L1.2 9.4l7.6-.9z"/></svg>'.repeat(5);
+  const MORE = '<button type="button" class="lumen-more"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4h4v4h-4zM10 10h4v4h-4zM10 16h4v4h-4z"/></svg></button>';
+  const SITES = {'TVmaze': 'https://www.tvmaze.com', 'omdb.org': 'https://www.omdb.org'};
+  // What Lumen's library holds, and the cards gone into: a series, a season.
+  let shelf = null, trail = [];
+  // Whether this Lumen takes changes to them, and has a page for each.
+  let edits = false, paged = false;
+  // By key: a picture's address and size, what the web knows, the buttons there are.
+  const posters = new Map(), known = new Map(), shownCards = new Map();
+  // On the screen, and asked for with nothing more to come.
+  const inView = new Set(), settled = new Set();
+  // Which of its own pictures a card had, as another can be dropped on it in Lumen.
+  const arts = new Map();
+  let cardFeed = null, cardTimer = null;
+  // By key: what a page says, and whether that is all.
+  const pages = new Map();
+  let pageFeed = null, pageTimer = null;
+
+  const holds = (card, id) => card.id === id || (card.cards || []).some(c => holds(c, id));
+  const many = (n, what) => n + ' ' + what + (n === 1 ? '' : 's');
+
+  // Without the number of an episode, which has none of its own.
+  function bareName(card) {
+    if (card.kind === 'season') return card.title ? card.title : card.season ? 'Season ' + card.season : 'Specials';
+    return card.title || card.kind === 'episode' && (known.get(card.key) || {}).title || '';
+  }
+
+  function nameOf(card) {
+    const name = bareName(card);
+    return card.kind !== 'episode' ? name : name ? card.episode + '. ' + name : 'Episode ' + card.episode;
+  }
+
+  // How many are left to watch, or a tick when none are. An older Lumen only
+  // says how many there are.
+  const seen = card => card.watched || card.left === 0;
+  const badgeOf = card => seen(card) ? '✓' : (card.left ?? card.count) > 99 ? '99+' : card.left ?? card.count;
+
+  const starsOf = card => card.stars >= 0 ? '★ ' + card.stars.toFixed(1) : '';
+
+  function detailOf(card) {
+    const {from, to} = known.get(card.key) || {};
+    if (card.kind === 'film') return card.year ? String(card.year) : '';
+    if (card.kind === 'folder') return many(card.count, 'video');
+    if (card.kind === 'season' || card.kind === 'series' && !from) return many(card.count, 'episode');
+    if (card.kind !== 'series') return '';
+    return !to ? from + ' – Present' : to === from ? String(from) : from + ' – ' + to;
+  }
+
+  function paintCard(card, b) {
+    const name = nameOf(card), detail = detailOf(card), picture = posters.get(card.key);
+    b.querySelector('b').textContent = name;
+    b.querySelector('small').textContent = detail;
+    b.setAttribute('aria-label', [name, detail, starsOf(card), seen(card) && 'watched'].filter(Boolean).join(', '));
+    const img = b.querySelector('img');
+    if (picture && img.src !== picture.url) { img.src = picture.url; img.hidden = false; }
+  }
+
+  function paintHeading() {
+    el('library-back').hidden = !trail.length;
+    // A page has the name on it.
+    el('library-title').textContent = trail.length && !pageOf() ? trail.map(nameOf).join(' · ') : 'Library';
+  }
+
+  // Both sites ask to be named where their pictures are.
+  function paintCredit() {
+    const by = [...new Set([...shownCards.keys()].map(key => (known.get(key) || {}).by))].filter(site => SITES[site]).sort();
+    let p = list.querySelector('.lumen-credit');
+    if (!by.length) { if (p) p.remove(); return; }
+    if (p && p.dataset.by === by.join()) return;
+    if (!p) { p = document.createElement('p'); p.className = 'lumen-credit'; list.appendChild(p); }
+    p.dataset.by = by.join();
+    p.textContent = paged ? 'Posters and details from ' : 'Posters from ';
+    by.forEach((site, i) => {
+      const a = document.createElement('a');
+      a.href = SITES[site]; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = site;
+      if (i) p.append(' and ');
+      p.append(a);
+    });
+  }
+
+  // Shows the cards of the last one gone into that is still there. Given a key,
+  // that card is in sight; with null it stays where it is, as when it is new.
+  function fillShelf(gone, key) {
+    let cards = shelf;
+    const fresh = !shownCards.size && !list.querySelector('.lumen-about'), scroll = list.scrollTop;
+    trail = [];
+    for (const step of gone) {
+      const card = cards.find(c => c.key === step);
+      if (!card || !card.cards && !(paged && card.kind === 'film')) break;
+      trail.push(card);
+      cards = card.cards || [];
+    }
+    watcher.disconnect();
+    inView.clear();
+    shownCards.clear();
+    list.textContent = '';
+    const grid = document.createElement('div');
+    grid.className = 'lumen-shelf';
+    grid.classList.toggle('wide', trail.length > 0 && cards.length > 0 && ['episode', 'video'].includes(cards[0].kind));
+    const now = state && state.id;
+    cards.forEach(card => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'lumen-card';
+      b.dataset.key = card.key;
+      const mark = {film: 'film', video: 'film', folder: 'folder'}[card.kind] || 'series';
+      b.innerHTML = '<span class="lumen-poster"><svg viewBox="0 0 24 24" aria-hidden="true">' + MARKS[mark] + '</svg><img alt="" hidden></span><b></b><small></small>';
+      if (card.count || seen(card)) {
+        const count = document.createElement('em');
+        count.textContent = badgeOf(card);
+        b.firstChild.appendChild(count);
+      }
+      if (starsOf(card)) {
+        const given = document.createElement('i');
+        given.textContent = starsOf(card);
+        b.firstChild.appendChild(given);
+      }
+      if (now && holds(card, now)) { b.classList.add('current'); b.setAttribute('aria-current', 'true'); }
+      b.addEventListener('click', async () => {
+        if (card.cards || paged && card.kind === 'film') { haptic(8); fillShelf([...trail.map(c => c.key), card.key], ''); }
+        else playCard(card);
+      });
+      if (arts.get(card.key) !== card.art) settled.delete(card.key);
+      arts.set(card.key, card.art);
+      paintCard(card, b);
+      shownCards.set(card.key, {card, b});
+      const cell = document.createElement('div');
+      cell.className = 'lumen-cell';
+      cell.appendChild(b);
+      if (edits) {
+        const corner = document.createElement('div');
+        corner.className = 'lumen-corner';
+        corner.innerHTML = MORE;
+        corner.firstChild.setAttribute('aria-label', 'More for ' + nameOf(card));
+        corner.firstChild.addEventListener('click', () => openMenu(card));
+        cell.appendChild(corner);
+        // A long press, where the browser has one, or a right click.
+        b.addEventListener('contextmenu', e => { e.preventDefault(); openMenu(card); });
+      }
+      grid.appendChild(cell);
+      watcher.observe(b);
+    });
+    showPage();
+    if (cards.length) list.appendChild(grid);
+    paintHeading();
+    paintCredit();
+    const there = shownCards.get(key), playing = grid.querySelector('.current');
+    if (key === null && !fresh) list.scrollTop = scroll;
+    // A page begins with what there is to know.
+    else if (pageOf() && !there) list.scrollTop = 0;
+    else if (there || playing) (there ? there.b : playing).scrollIntoView({block: 'nearest'});
+  }
+
+  async function playCard(card) {
+    if (await ask('play', {id: card.id})) closeLibrary();
+  }
+
+  // --- the page of a film or series, as in Lumen: what there is to know ---
+  function pageOf() {
+    const last = trail[trail.length - 1];
+    return paged && last && ['film', 'series'].includes(last.kind) ? last : null;
+  }
+
+  const lengthOf = minutes => {
+    const h = Math.floor(minutes / 60), m = minutes % 60;
+    return !h ? m + ' min' : !m ? h + ' h' : h + ' h ' + m + ' min';
+  };
+  // Lumen's words for them, such as "science-fiction".
+  const genreOf = genre => genre === 'diy' ? 'DIY' : (genre[0].toUpperCase() + genre.slice(1)).replace(/-/g, ' ');
+
+  function showPage() {
+    const card = pageOf();
+    if (pageFeed && !(card && pageFeed.key === card.key)) stopPage();
+    if (!card) return;
+    const film = card.kind === 'film', about = document.createElement('div');
+    about.className = 'lumen-about';
+    about.innerHTML = '<span class="lumen-poster"><svg viewBox="0 0 24 24" aria-hidden="true">' + MARKS[film ? 'film' : 'series']
+      + '</svg><img alt="" hidden></span><div><h3></h3><div class="facts"></div><div class="genres"></div><div class="does">'
+      + '<button type="button" class="lumen-button play">Play</button>' + MORE + '</div></div>'
+      + '<div class="all"><div class="plot"></div><div class="more-soon">Looking for more about it…</div><div class="makers"></div>'
+      + '<b class="cast">Cast</b><dl></dl></div>';
+    const play = about.querySelector('.play'), more = about.querySelector('.lumen-more');
+    play.hidden = !film;
+    play.addEventListener('click', () => playCard(card));
+    more.hidden = !edits;
+    more.setAttribute('aria-label', 'More for ' + nameOf(card));
+    more.addEventListener('click', () => openMenu(card));
+    list.appendChild(about);
+    paintPage();
+    if (!pageFeed && !(pages.get(card.key) || {}).all) fetchPage(card.key);
+  }
+
+  function paintPage() {
+    const card = pageOf(), about = list.querySelector('.lumen-about');
+    if (!card || !about) return;
+    const film = card.kind === 'film', {told = {}, all} = pages.get(card.key) || {}, picture = posters.get(card.key);
+    const say = (what, text) => {
+      const e = about.querySelector(what);
+      e.textContent = text || '';
+      e.hidden = !text;
+    };
+    const img = about.querySelector('img');
+    if (picture && img.src !== picture.url) { img.src = picture.url; img.hidden = false; }
+    say('h3', nameOf(card));
+    if (told.from) known.set(card.key, {...known.get(card.key), from: told.from, to: told.to});
+    const facts = about.querySelector('.facts'), from = (known.get(card.key) || {}).from;
+    facts.textContent = '';
+    [detailOf(card), told.minutes > 0 && lengthOf(told.minutes), (told.ages || [])[0], told.network,
+     !film && from && many(card.count, 'episode'), starsOf(card), seen(card) && '✓ Watched'].forEach((fact, i) => {
+      if (!fact) return;
+      const span = document.createElement('span');
+      span.textContent = fact;
+      if (i === 2) span.className = 'age';
+      facts.appendChild(span);
+    });
+    say('.genres', (told.genres || []).map(genreOf).join(', '));
+    say('.plot', told.plot);
+    about.querySelector('.more-soon').hidden = !!all || !(told.learning || !pages.has(card.key));
+    say('.makers', told.directors ? 'Directed by ' + told.directors.join(', ') : told.creators ? 'Created by ' + told.creators.join(', ') : '');
+    const cast = (told.cast || []).slice(0, 12), dl = about.querySelector('dl');
+    about.querySelector('.cast').hidden = !cast.length;
+    dl.textContent = '';
+    cast.forEach(one => {
+      const div = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = one.name;
+      dd.textContent = one.as || '';
+      div.append(dt, dd);
+      dl.appendChild(div);
+    });
+    let thanks = about.querySelector('.lumen-credit');
+    if (!thanks && SITES[told.by] && (told.plot || told.genres || told.cast)) {
+      thanks = document.createElement('div');
+      thanks.className = 'lumen-credit';
+      const a = document.createElement('a');
+      a.href = SITES[told.by]; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = told.by;
+      thanks.append('From ', a);
+      about.querySelector('.all').appendChild(thanks);
+    }
+  }
+
+  function stopPage() {
+    clearTimeout(pageTimer);
+    if (pageFeed) { const old = pageFeed; pageFeed = null; old.abort(); }
+  }
+
+  async function fetchPage(key) {
+    stopPage();
+    if (!shown() || library.hidden) return;
+    const mine = pageFeed = new AbortController();
+    mine.key = key;
+    try {
+      const r = await fetch('/lumen/cards?about=' + key, {headers, signal: mine.signal, cache: 'no-store'});
+      if (checkAuth(r)) return;
+      if (!r.ok || !r.body) throw new Error('no page');
+      await readRecords(r, (kind, body) => {
+        if (kind === 'A') pages.set(key, {told: JSON.parse(new TextDecoder().decode(body))});
+        else if (kind === 'C') keepPoster(body);
+      }, paintPage);
+      pages.set(key, {told: (pages.get(key) || {}).told, all: true});
+    } catch (e) {
+      if (pageFeed === mine) pageTimer = setTimeout(() => { if ((pageOf() || {}).key === key) fetchPage(key); }, 5000);
+    }
+    if (pageFeed !== mine) return;
+    pageFeed = null;
+    paintPage();
+  }
+
+  // A picture with the key of its card before it. Says whose, if it is new.
+  function keepPoster(body) {
+    if (body.length <= 16) return '';
+    const key = new TextDecoder().decode(body.subarray(0, 16)), old = posters.get(key);
+    if (old && old.size === body.length) return '';
+    posters.set(key, {size: body.length, url: URL.createObjectURL(new Blob([body.slice(16)], {type: 'image/jpeg'}))});
+    if (old) setTimeout(() => URL.revokeObjectURL(old.url), 1000);
+    return key;
+  }
+
+  function goBack() {
+    haptic(8);
+    if (trail.length) fillShelf(trail.slice(0, -1).map(c => c.key), trail[trail.length - 1].key);
+  }
+
+  const watcher = new IntersectionObserver(seen => {
+    seen.forEach(s => inView[s.isIntersecting ? 'add' : 'delete'](s.target.dataset.key));
+    // Once a flick through them has come to rest.
+    clearTimeout(cardTimer);
+    cardTimer = setTimeout(fetchCards, 150);
+  }, {root: list, rootMargin: '120px 0px'});
+
+  function stopCards() {
+    clearTimeout(cardTimer);
+    if (cardFeed) { const old = cardFeed; cardFeed = null; old.abort(); }
+  }
+
+  // Asks for what is in view, and only that. They come as they are found, a
+  // still first and then the poster where a site is slow.
+  async function fetchCards() {
+    if (!shown() || library.hidden || !shelf) return;
+    const wanted = [...shownCards.keys()].filter(key => inView.has(key) && !settled.has(key)).slice(0, 40);
+    if (cardFeed && wanted.length && wanted.every(key => cardFeed.keys.includes(key))) return;
+    stopCards();
+    if (!wanted.length) return;
+    const mine = cardFeed = new AbortController();
+    mine.keys = wanted;
+    let again = 0;
+    try {
+      const r = await fetch('/lumen/cards?keys=' + wanted.join('.'), {headers, signal: mine.signal, cache: 'no-store'});
+      if (checkAuth(r)) return;
+      if (!r.ok || !r.body) throw new Error('no cards');
+      await readRecords(r, (kind, body) => {
+        let key = '';
+        if (kind === 'A') {
+          const about = JSON.parse(new TextDecoder().decode(body));
+          key = about.key;
+          known.set(key, about);
+        } else if (kind === 'C') {
+          key = keepPoster(body);
+        }
+        const there = shownCards.get(key);
+        if (there) paintCard(there.card, there.b);
+      }, paintCredit);
+      wanted.forEach(key => settled.add(key));
+    } catch (e) {
+      again = 5000;
+    }
+    if (cardFeed !== mine) return;
+    cardFeed = null;
+    cardTimer = setTimeout(fetchCards, again);
+  }
+
+  // --- the menu of a card, as in Lumen ---
+  const menu = el('menu-back'), stars = el('menu-stars');
+  // The card it is of, what is being asked, and the stars under the finger.
+  let chosen = null, asking = '', given = null;
+  stars.innerHTML = '<i>' + STARS + '</i><i>' + STARS + '</i>';
+
+  function paintStars() {
+    const now = given ?? chosen.stars ?? -1;
+    stars.style.setProperty('--at', Math.max(0, now) * 20 + '%');
+    stars.setAttribute('aria-valuenow', Math.max(0, now));
+    stars.setAttribute('aria-valuetext', now < 0 ? 'None' : now.toFixed(1));
+    el('menu-given').textContent = now < 0 ? '–' : now.toFixed(1);
+  }
+
+  // First what there is to choose, then "rename" or "trash" has its own part.
+  function paintMenu(what) {
+    asking = what;
+    const name = nameOf(chosen);
+    el('menu-title').textContent = what === 'rename' ? 'Rename' : what === 'trash' ? 'Delete ' + name + '?' : name;
+    el('menu-choices').hidden = what !== '';
+    el('menu-naming').hidden = what !== 'rename';
+    el('menu-warning').hidden = what !== 'trash';
+    el('menu-actions').hidden = what === '';
+    el('menu-do').textContent = what === 'rename' ? 'Rename' : 'Delete';
+  }
+
+  function openMenu(card) {
+    haptic(8);
+    chosen = card;
+    given = null;
+    el('menu-watched').textContent = seen(card) ? 'Mark as unwatched' : 'Mark as watched';
+    el('menu-unrate').hidden = !(card.stars >= 0);
+    el('menu-poster').hidden = !card.own;
+    const count = card.count || 1;
+    el('menu-warning').textContent = count === 1 ? '1 video goes to the trash, with its subtitles.'
+      : count + ' videos go to the trash, with their subtitles.';
+    paintMenu('');
+    paintStars();
+    menu.hidden = false;
+  }
+
+  function closeMenu() {
+    menu.hidden = true;
+    chosen = null;
+  }
+
+  async function change(what, value = '') {
+    const card = chosen.key;
+    closeMenu();
+    // An open Lumen says on the feed when its library has changed.
+    if (await ask('edit', {card, what, value}) && !(state && state.open)) loadLibrary();
+  }
+
+  el('menu-watched').addEventListener('click', () => change(seen(chosen) ? 'unwatched' : 'watched'));
+  el('menu-unrate').addEventListener('click', () => change('unrate'));
+  el('menu-poster').addEventListener('click', () => change('poster'));
+  el('menu-delete').addEventListener('click', () => { haptic(8); paintMenu('trash'); });
+  el('menu-rename').addEventListener('click', () => {
+    haptic(8);
+    paintMenu('rename');
+    // At once, or a phone doesn't bring up its keyboard.
+    el('menu-name').value = bareName(chosen);
+    el('menu-name').focus();
+    el('menu-name').select();
+  });
+  el('menu-cancel').addEventListener('click', closeMenu);
+  el('menu').addEventListener('submit', e => {
+    e.preventDefault();
+    if (asking === 'trash') { change('trash'); return; }
+    if (asking !== 'rename') return;
+    const name = el('menu-name').value;
+    // What the web calls it isn't your name for it.
+    if (name === bareName(chosen)) closeMenu(); else change('rename', name);
+  });
+  menu.addEventListener('click', e => { if (e.target === menu) closeMenu(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !menu.hidden) closeMenu(); });
+
+  // A finger along the stars says how many, in tenths, and gives them on
+  // letting go. The arrows do it a tenth at a time, and Enter gives them.
+  function followStars(e) {
+    const box = stars.getBoundingClientRect(), now = Math.round(Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)) * 50) / 10;
+    if (now === given) return;
+    if (given !== null && Math.floor(now) !== Math.floor(given)) haptic(4);
+    given = now;
+    paintStars();
+  }
+  stars.addEventListener('pointerdown', e => {
+    if (e.button > 0) return;
+    stars.setPointerCapture(e.pointerId);
+    followStars(e);
+  });
+  stars.addEventListener('pointermove', e => { if (stars.hasPointerCapture(e.pointerId)) followStars(e); });
+  stars.addEventListener('pointerup', () => { if (given !== null) change('rate', given); });
+  stars.addEventListener('pointercancel', () => { given = null; paintStars(); });
+  stars.addEventListener('keydown', e => {
+    const step = {ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1}[e.key];
+    if (step) {
+      given = Math.max(0, Math.min(50, Math.round(Math.max(0, given ?? chosen.stars ?? 0) * 10) + step)) / 10;
+      paintStars();
+    } else if (e.key === 'Enter' && given !== null) {
+      change('rate', given);
+    } else {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  });
+
+  // Volume and brightness: a tap on either half is a step. Held, or slid at
+  // once, a slider appears with its level under the finger.
+  const RANGE = {volume: [0, 100, 'Volume'], brightness: [10, 200, 'Brightness']};
+  const slider = el('slider');
+
+  function levelKey(key) {
+    const what = key.dataset.level, [low, high, name] = RANGE[what];
+    let down = null, slide = null, slid = false, sending = false, wanted = null;
+
+    function paint() {
+      const share = (slide.value - low) / (high - low);
+      slider.querySelector('i').style.height = share * 100 + '%';
+      el('level-text').textContent = name + ' ' + slide.value + '%';
+    }
+
+    // One at a time, and always the last: the finger outruns the network.
+    async function send() {
+      if (sending) return;
+      sending = true;
+      while (wanted !== null) {
+        const percent = wanted;
+        wanted = null;
+        if (!await ask('level', {what, percent}, true)) { wanted = null; end(); break; }
+      }
+      sending = false;
+    }
+
+    function open() {
+      clearTimeout(down.timer);
+      slid = true;
+      if (!state || !state.open || typeof state[what] !== 'number') {
+        addMsg('oma', "Lumen isn't open.");
+        end();
+        return;
+      }
+      const from = state[what], share = (from - low) / (high - low), y = down.y;
+      // As tall as leaves both ends within reach of this finger. At the edge of
+      // a phone on its side there isn't the room: it stays in sight, and
+      // letting go and holding again goes on from there.
+      const above = y - 70, below = window.innerHeight - 14 - y;
+      const height = Math.max(120, Math.min(240, share < 1 ? above / (1 - share) : 240, share > 0 ? below / share : 240));
+      slide = {from, y, height, value: from};
+      slider.style.height = height + 'px';
+      slider.style.top = Math.max(60, Math.min(window.innerHeight - 8 - height, y - (1 - share) * height)) + 'px';
+      slider.style.left = Math.max(8, Math.min(window.innerWidth - 72, down.x - 32)) + 'px';
+      const normal = slider.querySelector('b');
+      normal.hidden = what !== 'brightness';
+      normal.style.bottom = (100 - low) / (high - low) * 100 + '%';
+      slider.hidden = false;
+      key.classList.add('holding');
+      haptic(18);
+      paint();
+    }
+
+    function move(e) {
+      if (!down || e.pointerId !== down.id) return;
+      if (!slide) {
+        if (Math.abs(e.clientY - down.y) < 10) return;
+        open();
+        if (!slide) return;
+      }
+      let value = Math.round(slide.from + (slide.y - e.clientY) / slide.height * (high - low));
+      value = Math.max(low, Math.min(high, value));
+      // Easy to put back to the video's own.
+      if (what === 'brightness' && Math.abs(value - 100) <= 4) value = 100;
+      if (value === slide.value) return;
+      if (value === low || value === high || (what === 'brightness' && value === 100)) haptic(8);
+      slide.value = value;
+      state[what] = value;
+      paint();
+      wanted = value;
+      send();
+    }
+
+    function end(e) {
+      if (e && down && e.pointerId !== down.id) return;
+      if (down) clearTimeout(down.timer);
+      if (slide) slider.hidden = true;
+      down = slide = null;
+      key.classList.remove('holding');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      // Past the click that ends a hold, so the next one counts.
+      setTimeout(() => { if (!down) slid = false; }, 50);
+    }
+
+    key.addEventListener('pointerdown', e => {
+      if (e.button > 0 || down || editingDeck) return;
+      slid = false;
+      down = {id: e.pointerId, x: e.clientX, y: e.clientY, timer: setTimeout(open, 300)};
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', end);
+      window.addEventListener('pointercancel', end);
+    });
+    key.addEventListener('contextmenu', e => e.preventDefault());
+    key.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+      if (!slid) sendCmd(b.dataset.cmd);
+    }));
+  }
+  tab.querySelectorAll('.lumen-level').forEach(levelKey);
+
+  el('launch').addEventListener('click', launch);
+  el('skip').addEventListener('click', () => sendCmd(el('skip').dataset.cmd));
+  el('library-open').addEventListener('click', () => {
+    haptic(8);
+    list.textContent = '';
+    trail = [];
+    shownCards.clear();
+    // Another try for those the web had nothing for, or didn't answer about.
+    settled.forEach(key => { if (!known.has(key)) settled.delete(key); });
+    paintHeading();
+    player.hidden = true;
+    library.hidden = false;
+    loadLibrary();
+  });
+  el('library-back').addEventListener('click', goBack);
+  el('library-close').addEventListener('click', () => { haptic(8); closeLibrary(); });
+
+  // --- a finger on the strip ---
+  const share = x => Math.max(0, Math.min(1, x / Math.max(1, scrub.clientWidth)));
+  let toSend = null, sending = false;
+
+  // One at a time, and always the last: the finger outruns the network.
+  async function sendScrub() {
+    if (sending) return;
+    sending = true;
+    while (toSend) {
+      const next = toSend;
+      toSend = null;
+      if (!await ask(next.action, {ms: next.ms}, true)) { toSend = null; letGo(); }
+    }
+    sending = false;
+  }
+
+  function go() {
+    const frame = perFrame(), time = strip.from + share(strip.finger.x) * strip.span;
+    const ms = Math.round(Math.max(0, Math.min(total(), Math.round(time / frame) * frame)));
+    strip.finger.told = Date.now();
+    paintScrub(ms);
+    toSend = {action: 'scrub', ms};
+    sendScrub();
+  }
+
+  // The finger keeps its moment while time stretches around it, and at either
+  // end of the video the strip stops, as it does when all is shown.
+  function stretch(x, y) {
+    const finger = strip.finger, away = Math.abs(y - finger.y);
+    // Touching goes there, as on any bar; only moving on from there is
+    // scrubbing, and a tap is seldom quite still.
+    if (Math.hypot(x - finger.startX, y - finger.y) > 5) finger.moved = true;
+    const room = Math.min(260, (y < finger.y ? finger.y : window.innerHeight - finger.y) - 20);
+    const zoom = Math.max(0, Math.min(1, (away - 24) / Math.max(40, room - 24)));
+    const least = Math.min(total(), perFrame() * scrub.clientWidth / smallest());
+    const held = strip.from + share(finger.x) * strip.span, span = total() * (least / total()) ** zoom;
+    if (Math.abs(span - strip.span) > 1e-6) {
+      strip.from = Math.max(0, Math.min(total() - span, held - share(finger.x) * span));
+      strip.span = span;
+      const {step} = tiles();
+      if (step !== strip.step) { strip.step = step; haptic(4); }
+    }
+    finger.x = x;
+    go();
+  }
+
+  // Held at an end of a stretched strip, it winds on.
+  function wind(then) {
+    const finger = strip.finger;
+    if (!finger) return;
+    requestAnimationFrame(now => {
+      if (strip.finger !== finger) return;
+      const near = 28, width = scrub.clientWidth, most = total() - strip.span;
+      const pull = finger.x < near ? (finger.x - near) / near : finger.x > width - near ? (finger.x - width + near) / near : 0;
+      const from = Math.max(0, Math.min(most, strip.from + Math.max(-1, Math.min(1, pull)) * strip.span * 0.7 * Math.min(0.1, (now - then) / 1000)));
+      if (strip.span < total() && pull && from !== strip.from) { strip.from = from; go(); }
+      // Holding still says so, or Lumen would take it that nobody is there.
+      else if (Date.now() - finger.told > 1000) go();
+      wind(now);
+    });
+  }
+
+  function letGo() {
+    strip.finger = null;
+    strip.from = 0;
+    strip.span = total();
+    paintStrip();
+  }
+
+  const inStrip = e => { const box = scrub.getBoundingClientRect(); return e.clientX - box.left; };
+  scrub.addEventListener('pointerdown', e => {
+    if (e.button > 0 || strip.finger || !state || !state.open || !state.duration) return;
+    scrub.setPointerCapture(e.pointerId);
+    haptic(8);
+    strip.finger = {id: e.pointerId, x: inStrip(e), startX: inStrip(e), y: e.clientY, moved: false, told: 0};
+    strip.step = tiles().step;
+    go();
+    wind(performance.now());
+  });
+  scrub.addEventListener('pointermove', e => {
+    if (strip.finger && e.pointerId === strip.finger.id) stretch(inStrip(e), e.clientY);
+  });
+  const lift = e => {
+    if (!strip.finger || e.pointerId !== strip.finger.id) return;
+    const ms = strip.now;
+    letGo();
+    sentTo = {ms, until: Date.now() + 3000};
+    toSend = {action: 'scrubbed', ms};
+    sendScrub();
+  };
+  scrub.addEventListener('pointerup', lift);
+  scrub.addEventListener('pointercancel', lift);
+  scrub.addEventListener('contextmenu', e => e.preventDefault());
+  scrub.addEventListener('keydown', e => {
+    const by = {ArrowLeft: -5000, ArrowRight: 5000}[e.key];
+    if (!by || !state || !state.duration) return;
+    e.preventDefault();
+    const ms = Math.max(0, Math.min(state.duration, strip.now + by));
+    sentTo = {ms, until: Date.now() + 3000};
+    paintScrub(ms);
+    ask('seek', {ms});
+  });
+  if (window.ResizeObserver) new ResizeObserver(paintStrip).observe(scrub);
+
+  document.addEventListener('deck-tab', follow);
+  document.addEventListener('visibilitychange', follow);
+  // The token may arrive after the tab does, from the PIN screen.
+  setInterval(() => { if (shown() ? !feed && !retry : feed) follow(); }, 1000);
+  follow();
+})();
 
 // --- Chip & Key Triggers ---
 document.querySelectorAll('.chip[data-cmd]').forEach(c => {
@@ -5701,8 +7034,8 @@ function deckKeyCatalog() {
     const view = document.querySelector(`.profile-view[data-profile-section="${CSS.escape(pill.dataset.profile)}"]:not([data-custom])`);
     if (!view) return;
     const keys = [];
-    view.querySelectorAll('.chip[data-cmd], .chip[data-key]').forEach(c => {
-      const label = ((c.querySelector('.label') || c).textContent || '').trim();
+    view.querySelectorAll('.chip[data-cmd], .chip[data-key], .lumen-level button').forEach(c => {
+      const label = ((c.querySelector('.label') || c).textContent || '').trim() || c.getAttribute('aria-label');
       keys.push({v: c.dataset.cmd || ('key:' + c.dataset.key), label});
     });
     if (keys.length) groups.push([(pill.textContent || '').trim(), keys]);
@@ -6942,16 +8275,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         self._cancel_header_timer()
         super().finish()
 
-    def _check_token(self) -> bool:
-        tok = self.headers.get("X-Token", "")
-        if not tok:
-            self.send_response(401)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(b'{"error":"unauthorized"}')
-            return False
-
+    def _token_valid(self, tok: str) -> bool:
         if secrets.compare_digest(tok.encode(), self.token.encode()):
             return True
 
@@ -6962,6 +8286,20 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 return True
             if expiry:
                 _SESSION_TOKENS.pop(tok, None)
+        return False
+
+    def _check_token(self) -> bool:
+        tok = self.headers.get("X-Token", "")
+        if not tok:
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b'{"error":"unauthorized"}')
+            return False
+
+        if self._token_valid(tok):
+            return True
 
         self.send_response(401)
         self.send_header("Content-Type", "application/json")
@@ -7000,6 +8338,112 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         """
         tok = parse_qs(urlparse(self.path).query).get("token", [""])[0]
         return not self.pin and bool(tok) and secrets.compare_digest(tok.encode(), self.token.encode())
+
+    def _lumen_feed(self) -> None:
+        """Pass on what Lumen shows, until the phone looks away or it closes.
+
+        The page asks again when this ends, so with no Lumen open it gets one
+        record saying so rather than an error.
+        """
+        def record(kind: bytes, data: bytes = b"") -> bytes:
+            return kind + len(data).to_bytes(4, "big") + data
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        feed, why = _lumen_feed_socket()
+        if feed is None:
+            self.wfile.write(record(b"S", json.dumps({"open": False, "message": why}).encode()))
+            return
+        try:
+            # Little may queue for a slow phone, or it would watch the past.
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 131072)
+        except OSError:
+            pass
+        tok = self.headers.get("X-Token", "")
+        checked = time.monotonic()
+        kept = b""
+        with feed:
+            feed.settimeout(5.0)
+            while True:
+                try:
+                    data = feed.recv(65536)
+                except (socket.timeout, TimeoutError):
+                    if kept:
+                        return  # stopped halfway through a record
+                    # Paused, so nothing to say. This finds out if the phone left.
+                    self.wfile.write(record(b"P"))
+                    data = None
+                if data == b"":
+                    return
+                kept += data or b""
+                while len(kept) >= 5:
+                    size = 5 + int.from_bytes(kept[1:5], "big")
+                    if size > _LUMEN_RECORD_MAX:
+                        return
+                    if len(kept) < size:
+                        break
+                    whole, kept = kept[:size], kept[size:]
+                    if whole[:1] == b"S":
+                        state = json.loads(whole[5:])
+                        state["open"] = True
+                        whole = record(b"S", json.dumps(state).encode())
+                    self.wfile.write(whole)
+                # A PIN set or changed meanwhile ends this session's feed too.
+                if time.monotonic() - checked > 5:
+                    checked = time.monotonic()
+                    if not self._token_valid(tok):
+                        return
+
+    def _lumen_cards(self, keys: list[str], what: str = "--cards") -> None:
+        """Pass on the posters of these cards as Lumen finds them, or all that
+        there is to know --about one.
+
+        It ends when there are no more, or when the phone has looked away.
+        """
+        if not 0 < len(keys) <= 60 or not all(_LUMEN_KEY.fullmatch(key) for key in keys):
+            self._json({"error": "Those aren't cards of the library."}, 400)
+            return
+        if not _LUMEN_CARDS.acquire(timeout=5):
+            self._json({"error": "Lumen is still busy with others."}, 503)
+            return
+        tok = self.headers.get("X-Token", "")
+        checked = time.monotonic()
+        lumen = None
+        try:
+            lumen = subprocess.Popen(["lumen", what, *keys], bufsize=0, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            while True:
+                ready, _, _ = select.select([lumen.stdout, self.connection], [], [], 5)
+                # The phone has nothing more to say, so this is it hanging up.
+                if self.connection in ready:
+                    return
+                if ready:
+                    data = os.read(lumen.stdout.fileno(), 65536)
+                    if not data:
+                        return
+                    self.wfile.write(data)
+                if time.monotonic() - checked > 5:
+                    checked = time.monotonic()
+                    if not self._token_valid(tok):
+                        return
+        except OSError as exc:
+            if lumen is None:
+                write_log(f"error   lumen {what}: {brief(exc, 120)}")
+                self._json({"error": "Lumen isn't installed."}, 503)
+        finally:
+            if lumen is not None:
+                lumen.kill()
+                lumen.wait()
+                lumen.stdout.close()
+            _LUMEN_CARDS.release()
 
     def do_OPTIONS(self):
         if not self._validate_host():
@@ -7079,6 +8523,22 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 return
             from .local_engine import get_provider_status
             self._json(get_provider_status())
+        elif path == "/lumen/feed":
+            if not self._check_token():
+                return
+            self._lumen_feed()
+        elif path == "/lumen/library":
+            if not self._check_token():
+                return
+            self._json(_lumen_library())
+        elif path == "/lumen/cards":
+            if not self._check_token():
+                return
+            query = parse_qs(urlparse(self.path).query)
+            if "about" in query:
+                self._lumen_cards(query["about"][:1], "--about")
+            else:
+                self._lumen_cards(query.get("keys", [""])[0].split("."))
         elif path == "/history":
             if not self._check_token():
                 return
@@ -7410,6 +8870,10 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             reply = _dispatch(text, voice=voice)
             self._json({"ok": True, "reply": reply})
 
+        elif path == "/lumen":
+            ok, reply = _lumen_action(payload if isinstance(payload, dict) else {})
+            self._json({"ok": ok, "reply": reply})
+
         elif path == "/transcribe":
             # Split from /voice so the page can show what it heard while the
             # planner is still thinking: the transcript lands in 2-3 s, the
@@ -7571,6 +9035,295 @@ def _mpris_control(action: str) -> str | None:
     return {"Next": "Next track.", "Previous": "Previous track."}[method]         if call(target, method) else None
 
 
+# The Lumen tab's keys: a method, what it takes, and the reply around its answer.
+_LUMEN_CONTROL = "com.omarchy.lumen.Control"
+_LUMEN_LEVELS = {
+    "lumen volume up": ("ChangeVolume", 10, "Lumen volume"),
+    "lumen volume down": ("ChangeVolume", -10, "Lumen volume"),
+    "lumen brightness up": ("ChangeBrightness", 10, "Video brightness"),
+    "lumen brightness down": ("ChangeBrightness", -10, "Video brightness"),
+}
+_LUMEN_SUBTITLES = {"on": "Subtitles on.", "off": "Subtitles off.",
+                    "none": "This video has no subtitles."}
+
+
+_LUMEN_SKIPS = {
+    "lumen next": ("CanGoNext", "Next", "Next video."),
+    "lumen previous": ("CanGoPrevious", "Previous", "Previous video."),
+}
+_LUMEN_SEEKS = {"lumen back": -10, "lumen forward": 10}
+_LUMEN_NAME = "org.mpris.MediaPlayer2.lumen.instance"
+_LUMEN_RECORD_MAX = 4 * 1024 * 1024
+# A card of the library, and how many phones may be sent posters at once.
+_LUMEN_KEY = re.compile(r"[0-9a-f]{16}")
+_LUMEN_CARDS = threading.BoundedSemaphore(4)
+
+
+def _lumen_player() -> tuple[str, str] | None:
+    """The bus name and PlaybackStatus of the open Lumen, the playing one of two."""
+    if not shutil.which("busctl"):
+        return None
+    players = [(n, s) for n, s in _mpris_players() if n.startswith(_LUMEN_NAME)]
+    return next((p for p in players if p[1] == "Playing"), players[0] if players else None)
+
+
+def _lumen_call(name: str, interface: str, method: str, *args: str):
+    """The method's answer, "" when it has none, None when it failed."""
+    # "--" keeps busctl from reading a negative step as an option.
+    res = _run(["busctl", "--user", "--json=short", "call", "--", name, _MPRIS_PATH,
+                interface, method, *args],
+               capture_output=True, text=True, timeout=3)
+    if res.returncode != 0:
+        return None
+    try:
+        return json.loads(res.stdout)["data"][0]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return ""
+
+
+def _lumen_command(t: str) -> str | None:
+    """Run a key of the Lumen tab, or None when `t` is not one.
+
+    Lumen is a video player. It is driven over D-Bus rather than with key
+    presses, so the keys work whichever window is focused, and its answer
+    says the new level.
+    """
+    if (t not in _LUMEN_LEVELS and t not in _LUMEN_SKIPS and t not in _LUMEN_SEEKS
+            and t not in ("lumen play pause", "lumen subtitles", "lumen skip intro", "lumen fullscreen")):
+        return None
+    if not shutil.which("busctl"):
+        return "Can't reach Lumen: busctl is not installed."
+    try:
+        player = _lumen_player()
+        if player is None:
+            return "Lumen isn't open."
+        name, status = player
+        if t in _LUMEN_LEVELS:
+            method, step, what = _LUMEN_LEVELS[t]
+            level = _lumen_call(name, _LUMEN_CONTROL, method, "i", str(step))
+            return f"{what} {level}%." if level not in (None, "") else "Lumen didn't answer."
+        if t == "lumen subtitles":
+            return _LUMEN_SUBTITLES.get(_lumen_call(name, _LUMEN_CONTROL, "ToggleSubtitles") or "",
+                                        "Lumen didn't answer.")
+        if t == "lumen fullscreen":
+            return {True: "Lumen is fullscreen.", False: "Lumen is back in its window."}.get(
+                _lumen_call(name, _LUMEN_CONTROL, "ToggleFullscreen"), "Lumen didn't answer.")
+        if status == "Stopped":
+            return "Lumen has no video open."
+        if t == "lumen skip intro":
+            skipped = _lumen_call(name, _LUMEN_CONTROL, "SkipIntro")
+            return {True: "Intro skipped.", False: "No intro is playing."}.get(skipped, "Lumen didn't answer.")
+        if t in _LUMEN_SKIPS:
+            can, method, said = _LUMEN_SKIPS[t]
+            got = _run(["busctl", "--user", "get-property", name, _MPRIS_PATH, _MPRIS_PLAYER, can],
+                       capture_output=True, text=True, timeout=3)
+            if got.returncode == 0 and (got.stdout or "").strip() == "b false":
+                return f"There is no {method.lower()} video."
+        elif t in _LUMEN_SEEKS:
+            step = _LUMEN_SEEKS[t]
+            if _lumen_call(name, _MPRIS_PLAYER, "Seek", "x", str(step * 1_000_000)) is None:
+                return "Lumen didn't answer."
+            return f"{'Forward' if step > 0 else 'Back'} {abs(step)} seconds."
+        else:
+            method, said = "PlayPause", "Paused." if status == "Playing" else "Playing."
+        return said if _lumen_call(name, _MPRIS_PLAYER, method) is not None else "Lumen didn't answer."
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"Can't reach Lumen: {exc}"
+
+
+def _lumen_feed_socket() -> tuple[socket.socket | None, str]:
+    """A connection to the open Lumen's picture and state, or why there is none."""
+    try:
+        player = _lumen_player()
+    except (OSError, subprocess.SubprocessError):
+        player = None
+    if player is None:
+        return None, ""
+    pid = player[0].removeprefix(_LUMEN_NAME)
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    feed = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    feed.settimeout(3.0)
+    try:
+        feed.connect(f"{runtime}/lumen-{pid}.sock")
+    except OSError:
+        feed.close()
+        return None, "Close Lumen on the desktop and open it again to see it here."
+    return feed, ""
+
+
+def _lumen_read() -> dict:
+    """The library, read without a Lumen window: its videos with their paths,
+    and the same as cards, unless this Lumen is from before those."""
+    res = _run(["lumen", "--library"], capture_output=True, text=True, timeout=20)
+    return json.loads(res.stdout) if res.returncode == 0 else {"videos": []}
+
+
+def _lumen_library() -> dict:
+    """The videos to choose from: the open Lumen's, or those in its folders."""
+    try:
+        player = _lumen_player()
+        if player:
+            answer = _lumen_call(player[0], _LUMEN_CONTROL, "Library")
+            return json.loads(answer) if answer else {"videos": [], "error": "Lumen didn't answer."}
+        if not shutil.which("lumen"):
+            return {"videos": [], "error": "Lumen isn't installed."}
+        # The phone picks by id; where the files are stays here.
+        found = _lumen_read()
+        return {**found, "videos": [{k: v for k, v in video.items() if k != "path"} for video in found["videos"]]}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        return {"videos": [], "error": f"Can't read the library: {brief(exc, 120)}"}
+
+
+# The Lumen a finger is on: its bus name, and until when to take it for granted.
+_LUMEN_HELD: dict = {"name": "", "until": 0.0}
+
+
+def _lumen_quick(method: str, *args: str) -> str:
+    """Call Lumen many times a second. Returns what went wrong, or "".
+
+    Without looking first which Lumen it is, or a line in the log for each.
+    """
+    for fresh in (False, True):
+        if fresh or time.monotonic() > _LUMEN_HELD["until"]:
+            player = _lumen_player()
+            if player is None:
+                return "Lumen isn't open."
+            _LUMEN_HELD.update(name=player[0], until=time.monotonic() + 5)
+        res = subprocess.run(["busctl", "--user", "call", "--", _LUMEN_HELD["name"], _MPRIS_PATH,
+                              _LUMEN_CONTROL, method, *args],
+                             capture_output=True, text=True, timeout=3)
+        if res.returncode == 0:
+            return ""
+        _LUMEN_HELD["until"] = 0.0
+    write_log(f"error   lumen {method}: {brief(res.stderr or '', 200)}")
+    return "Lumen didn't answer. If it was updated, close it and open it again."
+
+
+def _lumen_start(*args: str) -> None:
+    """Open Lumen on the desktop."""
+    from .tools import _launch_in_session
+    command = ["lumen", *args]
+    if _launch_in_session(command) is None:
+        _popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+# What the menu of a card in Lumen's library can do, and what to say if not.
+_LUMEN_EDITS = {
+    "watched": "Lumen couldn't mark that.",
+    "unwatched": "Lumen couldn't mark that.",
+    "rename": "Lumen couldn't rename that.",
+    "rate": "Lumen couldn't keep that rating.",
+    "unrate": "Lumen couldn't remove that rating.",
+    "poster": "Lumen couldn't put the old poster back.",
+    "trash": "Not everything could be moved to the trash.",
+}
+
+
+def _lumen_edit(card, what, value) -> tuple[bool, str]:
+    """Change a card of the library: in the open Lumen, so that it shows there,
+    or else in what Lumen keeps."""
+    if not isinstance(card, str) or not re.fullmatch(r"[0-9a-f]{16}", card):
+        return False, "That isn't in the library."
+    if not isinstance(what, str) or what not in _LUMEN_EDITS:
+        return False, "Lumen can't do that."
+    if what == "rename":
+        if not isinstance(value, str) or len(value) > 200:
+            return False, "That isn't a name."
+        value = " ".join("".join(c if c.isprintable() else " " for c in value).split())
+    elif what == "rate":
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 5:
+            return False, "That isn't a number of stars."
+        value = f"{value:.1f}"
+    else:
+        value = ""
+    player = _lumen_player()
+    if player:
+        command = ["busctl", "--user", "--json=short", "call", "--", player[0], _MPRIS_PATH,
+                   _LUMEN_CONTROL, "Edit", "sss", card, what, value]
+    else:
+        lumen = shutil.which("lumen")
+        if not lumen:
+            return False, "Lumen isn't installed."
+        command = [lumen, "--edit", card, what, value]
+        from .tools import _in_service_sandbox
+        # The service may only read your files, and this writes: to what Lumen
+        # keeps, and to the trash.
+        if _in_service_sandbox() and shutil.which("systemd-run"):
+            command = ["systemd-run", "--user", "--quiet", "--pipe", "--wait", "--collect",
+                       "--expand-environment=no", "--", *command]
+    # Not through _run, which would leave the name in the log.
+    res = subprocess.run(command, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    done = res.returncode == 0
+    if done and player:
+        done = json.loads(res.stdout)["data"][0] is True
+    write_log(f"lumen   {what} a card -> {'ok' if done else 'failed'}")
+    return (True, "Moved to the trash." if what == "trash" else "") if done else (False, _LUMEN_EDITS[what])
+
+
+def _lumen_action(payload: dict) -> tuple[bool, str]:
+    """What the Lumen tab does besides its keys: open it, choose a video,
+    move within one, slide its volume or brightness, change a card."""
+    action = payload.get("action")
+    try:
+        if action == "edit":
+            return _lumen_edit(payload.get("card"), payload.get("what"), payload.get("value", ""))
+        if action == "pictures":
+            times, tolerance = payload.get("times"), payload.get("tolerance")
+            if (not isinstance(times, list) or not 0 < len(times) <= 40
+                    or not all(type(t) is int and 0 <= t < 1e10 for t in [*times, tolerance])):
+                return False, "Those aren't places in the video."
+            wrong = _lumen_quick("Pictures", "axx", str(len(times)), *map(str, times), str(tolerance))
+            return not wrong, wrong
+        if action in ("seek", "scrub", "scrubbed"):
+            ms = payload.get("ms")
+            if isinstance(ms, bool) or not isinstance(ms, (int, float)) or not 0 <= ms < 1e10:
+                return False, "That isn't a place in the video."
+            if action != "seek":
+                wrong = _lumen_quick("ScrubTo" if action == "scrub" else "ScrubEnd", "x", str(int(ms)))
+                return not wrong, wrong
+            player = _lumen_player()
+            if player is None:
+                return False, "Lumen isn't open."
+            done = _lumen_call(player[0], _LUMEN_CONTROL, "SeekTo", "x", str(int(ms)))
+            return (True, "") if done is not None else (False, "Lumen didn't answer.")
+        if action == "level":
+            method = {"volume": "SetVolume", "brightness": "SetBrightness"}.get(str(payload.get("what")))
+            percent = payload.get("percent")
+            if method is None or isinstance(percent, bool) or not isinstance(percent, int) or not 0 <= percent <= 200:
+                return False, "That isn't a level."
+            player = _lumen_player()
+            if player is None:
+                return False, "Lumen isn't open."
+            done = _lumen_call(player[0], _LUMEN_CONTROL, method, "i", str(percent))
+            return (True, "") if done is not None else (False, "Lumen didn't answer.")
+        if action == "open":
+            if _lumen_player():
+                return True, "Lumen is already open."
+            if not shutil.which("lumen"):
+                return False, "Lumen isn't installed."
+            _lumen_start()
+            return True, "Opening Lumen."
+        if action == "play":
+            chosen = payload.get("id")
+            if not isinstance(chosen, str) or not (chosen.isascii() and chosen.isalnum()):
+                return False, "That video isn't in the library."
+            player = _lumen_player()
+            if player:
+                done = _lumen_call(player[0], _LUMEN_CONTROL, "PlayVideo", "s", chosen)
+                if done is None:
+                    return False, "Lumen didn't answer."
+                return (True, "Playing.") if done is True else (False, "That video isn't there any more.")
+            video = next((v for v in _lumen_read()["videos"] if v["id"] == chosen), None)
+            if video is None:
+                return False, "That video isn't there any more."
+            _lumen_start(video["path"])
+            return True, f"Opening {video['title']}."
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        return False, f"Can't reach Lumen: {brief(exc, 120)}"
+    return False, "Unknown Lumen action."
+
+
 # Each media action, as Omarchy's shell, swayosd and playerctl spell it.
 _MEDIA_ACTIONS = {
     "play-pause": ("playPause", "play-pause", "play-pause"),
@@ -7702,6 +9455,10 @@ def _quick_command(text: str, voice: bool = False, _again: bool = False) -> str 
             return send_control(t)
         except (ConnectionError, socket.timeout, TimeoutError, OSError):
             return _DAEMON_OFF
+
+    said = _lumen_command(t)
+    if said:
+        return said
 
     try:
         from .config import load as load_cfg
@@ -8592,12 +10349,24 @@ _BINDINGS: dict = {"at": -1e9, "rows": []}
 _BINDINGS_LOCK = threading.Lock()
 BINDINGS_TTL = 300.0
 
-# `omarchy-menu-keybindings` with its last block (the menu itself) cut off,
-# so its functions can be called: output_binding_records prints every row with
-# the dispatcher and argument the menu runs when it's picked.
-_BINDINGS_SCRIPT = (
-    'source <(sed \'/^if \\[\\[ \\$1 == "--print"/,$d\' "$1") && output_binding_records'
-)
+# For an `omarchy-menu-keybindings` from before --records: with its last block
+# (the menu itself) cut off, so its functions can be called.
+_BINDINGS_CUT = re.compile(r'^if \[\[ .*"--print"', re.M)
+
+
+def _bindings_command(script: str) -> list[str] | None:
+    """What prints every row with the dispatcher and argument the menu runs.
+
+    None when this script can't be asked: run any other way, it opens the menu
+    on the desktop.
+    """
+    text = Path(script).read_text(encoding="utf-8", errors="replace")
+    if '"--records"' in text:
+        return [script, "--records"]
+    cut = _BINDINGS_CUT.search(text)
+    if cut is None:
+        return None
+    return ["bash", "-c", text[:cut.start()] + "\noutput_binding_records", "bash"]
 
 
 def _omarchy_bindings() -> list[dict]:
@@ -8609,9 +10378,9 @@ def _omarchy_bindings() -> list[dict]:
         script = shutil.which("omarchy-menu-keybindings")
         if script:
             try:
-                res = _run(["bash", "-c", _BINDINGS_SCRIPT, "bash", script],
-                           capture_output=True, text=True, timeout=20)
-                if res.returncode == 0:
+                command = _bindings_command(script)
+                res = _run(command, capture_output=True, text=True, timeout=20) if command else None
+                if res is not None and res.returncode == 0:
                     rows = intents.parse_binding_records(res.stdout or "")
             except Exception as exc:
                 write_log(f"warn    keybindings: {exc}")
