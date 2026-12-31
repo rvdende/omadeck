@@ -1694,12 +1694,14 @@ _PWA_HTML = r"""<!DOCTYPE html>
   .lumen-launch { min-height: 44px; padding: 0 18px; }
   .lumen-launch:disabled { opacity: 0.6; }
   .lumen-list .lumen-launch { display: block; margin: 0 auto; }
-  .lumen-about { display: flex; flex-direction: column; min-width: 0; padding: 0 3px; }
+  .lumen-where { display: flex; flex-direction: column; min-width: 0; padding: 0 3px; }
   .lumen-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .lumen-title {
     flex: 1; min-width: 0; font-size: 0.95rem; font-weight: 700; color: var(--text);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  .lumen-version { flex: none; font-size: 0.74rem; color: var(--text-muted); }
+  .lumen-version[hidden] { display: none; }
   .lumen-button {
     flex: none; min-height: 34px; padding: 0 14px; border-radius: var(--radius-sm);
     background: var(--deck-key); border: 1px solid var(--border); box-shadow: var(--key-shadow);
@@ -1730,9 +1732,9 @@ _PWA_HTML = r"""<!DOCTYPE html>
     position: absolute; left: 0; bottom: 0; width: 100%; height: 66px; border-radius: 6px; background: #101010;
     visibility: hidden; opacity: 0; pointer-events: none;
   }
-  .lumen-about.scrubbing .lumen-heading { visibility: hidden; }
+  .lumen-where.scrubbing .lumen-heading { visibility: hidden; }
   /* Gone at once, as time in it snaps back to the whole video. */
-  .lumen-about.scrubbing canvas { visibility: visible; opacity: 1; transition: opacity 0.12s; }
+  .lumen-where.scrubbing canvas { visibility: visible; opacity: 1; transition: opacity 0.12s; }
   .lumen-times {
     display: grid; grid-template-columns: 1fr auto 1fr; align-items: baseline; margin-top: 4px;
     font-size: 0.74rem; font-variant-numeric: tabular-nums; color: var(--text-muted);
@@ -1755,7 +1757,10 @@ _PWA_HTML = r"""<!DOCTYPE html>
     position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
     padding: 0 5px; background: var(--deck-key); opacity: 1; pointer-events: none;
   }
-  #lumen-fullscreen.on { background: var(--active-bg); border-color: var(--active-border); }
+  #lumen-fullscreen.on, .lumen-auto .chip.on { background: var(--active-bg); border-color: var(--active-border); }
+  .lumen-auto { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .lumen-auto[hidden] { display: none; }
+  .lumen-auto .chip { min-height: 44px; padding: 0 10px; }
   .lumen-slider {
     position: fixed; z-index: 90; width: 64px; border-radius: 18px; overflow: visible; pointer-events: none;
     background: var(--surface); border: 1px solid var(--active-border); box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55);
@@ -1858,6 +1863,9 @@ _PWA_HTML = r"""<!DOCTYPE html>
   .lumen-about h3 { margin: 0; font-size: 1.1rem; line-height: 1.25; }
   .lumen-about .facts { display: flex; flex-wrap: wrap; gap: 3px 10px; color: var(--text-muted); }
   .lumen-about .facts .age { padding: 0 6px; border: 1px solid var(--text-muted); border-radius: 3px; }
+  .lumen-hdr { padding: 1px 5px; border: 1px solid var(--accent); border-radius: 3px; color: var(--accent); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.03em; line-height: 1.3; }
+  .lumen-about .facts .lumen-hdr { align-self: center; }
+  .lumen-poster .lumen-hdr { position: absolute; top: 6px; left: 6px; background: var(--bg); }
   .lumen-about .genres, .lumen-about .more-soon, .lumen-about dd { color: var(--text-muted); }
   .lumen-about .does { display: flex; align-items: center; gap: 4px; }
   .lumen-about .play { min-width: 96px; background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
@@ -1872,7 +1880,8 @@ _PWA_HTML = r"""<!DOCTYPE html>
   @media (orientation: landscape) and (min-width: 540px) {
     .lumen-now { flex-direction: row; gap: 12px; }
     .lumen-screen { width: 46%; max-height: none; flex: none; }
-    .lumen-about { flex: 1; justify-content: center; }
+    .lumen-where { flex: 1; justify-content: center; }
+    .lumen-auto .chip { min-height: 36px; }
     #lumen-player .btn-grid-5 { flex: 1; min-height: 0; }
     #lumen-player .btn-grid-4 { flex: 1.4; min-height: 56px; grid-auto-rows: auto; }
     .app-shell {
@@ -4515,7 +4524,7 @@ _PWA_HTML = r"""<!DOCTYPE html>
       <section class="control-section" id="lumen-player">
         <div class="lumen-now">
           <div class="lumen-screen"><img id="lumen-frame" alt="" hidden><span id="lumen-message">Connecting…</span><button class="lumen-button lumen-launch" id="lumen-launch" type="button" hidden>Open Lumen</button><button class="lumen-skip" id="lumen-skip" type="button" data-cmd="lumen skip intro" hidden>Skip intro</button></div>
-          <div class="lumen-about">
+          <div class="lumen-where">
             <div class="lumen-heading">
               <span class="lumen-title" id="lumen-title">Lumen</span>
               <button class="lumen-button" id="lumen-library-open" type="button">Library</button>
@@ -4566,11 +4575,16 @@ _PWA_HTML = r"""<!DOCTYPE html>
             <span class="label">Fullscreen</span>
           </button>
         </div>
+        <div class="lumen-auto" id="lumen-auto" hidden>
+          <button class="chip" id="lumen-auto-volume" data-cmd="lumen auto volume" title="Auto Volume On / Off: loud and soft come near the volume that is set"><span class="label">Auto volume</span></button>
+          <button class="chip" id="lumen-auto-brightness" data-cmd="lumen auto brightness" title="Auto Brightness On / Off: dark and light scenes come near the brightness that is set"><span class="label">Auto brightness</span></button>
+        </div>
       </section>
       <section class="control-section" id="lumen-library" hidden>
         <div class="lumen-heading">
           <button class="lumen-button" id="lumen-library-back" type="button" aria-label="Back" hidden>‹</button>
           <span class="lumen-title" id="lumen-library-title">Library</span>
+          <span class="lumen-version" id="lumen-version" hidden></span>
           <button class="lumen-button" id="lumen-library-close" type="button">Close</button>
         </div>
         <div class="lumen-list" id="lumen-list"></div>
@@ -5904,6 +5918,12 @@ setProfile(savedProfile);
     el('subtitles').classList.toggle('off', next.subtitles !== 'on');
     el('fullscreen').classList.toggle('on', Boolean(next.fullscreen));
     el('fullscreen').setAttribute('aria-pressed', String(Boolean(next.fullscreen)));
+    // An older Lumen doesn't have these.
+    el('auto').hidden = typeof next.autoVolume !== 'boolean';
+    [['auto-volume', next.autoVolume], ['auto-brightness', next.autoBrightness]].forEach(([key, on]) => {
+      el(key).classList.toggle('on', Boolean(on));
+      el(key).setAttribute('aria-pressed', String(Boolean(on)));
+    });
     if (!library.hidden && listed !== next.library + '|' + next.id) loadLibrary();
   }
 
@@ -6001,6 +6021,8 @@ setProfile(savedProfile);
       shelf = videos.length && d.shelf || null;
       edits = d.edits === true;
       paged = d.pages === true;
+      // An older one doesn't say.
+      version = typeof d.version === 'string' ? d.version : '';
     } catch (e) { note = "Can't reach the desktop."; shelf = null; }
     if (library.hidden) return;
     if (shelf) { fillShelf(trail.map(c => c.key), null); return; }
@@ -6062,7 +6084,7 @@ setProfile(savedProfile);
   // What Lumen's library holds, and the cards gone into: a series, a season.
   let shelf = null, trail = [];
   // Whether this Lumen takes changes to them, and has a page for each.
-  let edits = false, paged = false;
+  let edits = false, paged = false, version = '';
   // By key: a picture's address and size, what the web knows, the buttons there are.
   const posters = new Map(), known = new Map(), shownCards = new Map();
   // On the screen, and asked for with nothing more to come.
@@ -6110,13 +6132,23 @@ setProfile(savedProfile);
     // A season's name is short. The years are on the page of a film or series.
     b.classList.toggle('counted', card.kind === 'season');
     b.querySelector('small').textContent = detail;
-    b.setAttribute('aria-label', [name, detail, starsOf(card), seen(card) && 'watched'].filter(Boolean).join(', '));
+    // Of a version of a film, which is named by how sharp it is.
+    const hdr = Boolean((known.get(card.key) || {}).hdr);
+    if (hdr && !b.querySelector('.lumen-hdr')) {
+      const tag = document.createElement('span');
+      tag.className = 'lumen-hdr';
+      tag.textContent = 'HDR';
+      b.firstChild.appendChild(tag);
+    }
+    b.setAttribute('aria-label', [name, detail, hdr && 'HDR', starsOf(card), seen(card) && 'watched'].filter(Boolean).join(', '));
     const img = b.querySelector('img');
     if (picture && img.src !== picture.url) { img.src = picture.url; img.hidden = false; }
   }
 
   function paintHeading() {
     el('library-back').hidden = !trail.length;
+    el('version').hidden = Boolean(trail.length) || !version;
+    el('version').textContent = 'Lumen ' + version;
     // A page has the name on it.
     el('library-title').textContent = trail.length && !pageOf() ? trail.map(nameOf).join(' · ') : 'Library';
   }
@@ -6269,12 +6301,13 @@ setProfile(savedProfile);
     if (told.from) known.set(card.key, {...known.get(card.key), from: told.from, to: told.to});
     const facts = about.querySelector('.facts'), from = (known.get(card.key) || {}).from;
     facts.textContent = '';
-    [detailOf(card), told.minutes > 0 && lengthOf(told.minutes), (told.ages || [])[0], told.network,
+    [detailOf(card), told.minutes > 0 && lengthOf(told.minutes), (told.ages || [])[0], told.hdr && 'HDR', told.quality, told.network,
      !film && from && many(card.count, 'episode'), starsOf(card), seen(card) && '✓ Watched'].forEach((fact, i) => {
       if (!fact) return;
       const span = document.createElement('span');
       span.textContent = fact;
       if (i === 2) span.className = 'age';
+      if (i === 3) span.className = 'lumen-hdr';
       facts.appendChild(span);
     });
     say('.genres', (told.genres || []).map(genreOf).join(', '));
@@ -9055,6 +9088,10 @@ _LUMEN_LEVELS = {
     "lumen brightness up": ("ChangeBrightness", 10, "Video brightness"),
     "lumen brightness down": ("ChangeBrightness", -10, "Video brightness"),
 }
+_LUMEN_AUTOS = {
+    "lumen auto volume": ("ToggleAutoVolume", "Auto volume"),
+    "lumen auto brightness": ("ToggleAutoBrightness", "Auto brightness"),
+}
 _LUMEN_SUBTITLES = {"on": "Subtitles on.", "off": "Subtitles off.",
                     "none": "This video has no subtitles."}
 
@@ -9100,7 +9137,7 @@ def _lumen_command(t: str) -> str | None:
     presses, so the keys work whichever window is focused, and its answer
     says the new level.
     """
-    if (t not in _LUMEN_LEVELS and t not in _LUMEN_SKIPS and t not in _LUMEN_SEEKS
+    if (t not in _LUMEN_LEVELS and t not in _LUMEN_AUTOS and t not in _LUMEN_SKIPS and t not in _LUMEN_SEEKS
             and t not in ("lumen play pause", "lumen subtitles", "lumen skip intro", "lumen fullscreen")):
         return None
     if not shutil.which("busctl"):
@@ -9114,6 +9151,10 @@ def _lumen_command(t: str) -> str | None:
             method, step, what = _LUMEN_LEVELS[t]
             level = _lumen_call(name, _LUMEN_CONTROL, method, "i", str(step))
             return f"{what} {level}%." if level not in (None, "") else "Lumen didn't answer."
+        if t in _LUMEN_AUTOS:
+            method, what = _LUMEN_AUTOS[t]
+            return {True: f"{what} on.", False: f"{what} off."}.get(
+                _lumen_call(name, _LUMEN_CONTROL, method), "Lumen didn't answer.")
         if t == "lumen subtitles":
             return _LUMEN_SUBTITLES.get(_lumen_call(name, _LUMEN_CONTROL, "ToggleSubtitles") or "",
                                         "Lumen didn't answer.")

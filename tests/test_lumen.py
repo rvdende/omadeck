@@ -36,7 +36,7 @@ class LumenTabTests(unittest.TestCase):
         page = mobile_bridge._PWA_HTML
         tab = page.split('id="profile-lumen"', 1)[1].split("<!-- PROFILE", 1)[0]
         keys = [part.split('"', 1)[0] for part in tab.split('data-cmd="')[1:]]
-        self.assertEqual(len(keys), 12)
+        self.assertEqual(len(keys), 14)
         for key in keys:
             reply, _ = self.press(key, [])
             self.assertEqual(reply, "Lumen isn't open.", key)
@@ -54,6 +54,22 @@ class LumenTabTests(unittest.TestCase):
                              ("none", "This video has no subtitles.")):
             reply, _ = self.press("lumen subtitles", [(ONE, "Playing")], json.dumps({'type': 's', 'data': [answer]}))
             self.assertEqual(reply, said)
+
+    def test_the_player_and_a_films_page_are_styled_apart(self):
+        page = mobile_bridge._PWA_HTML
+        self.assertIn('<div class="lumen-where">', page)
+        self.assertNotIn('<div class="lumen-about">', page)
+        self.assertIn("about.className = 'lumen-about';", page)
+
+    def test_automatic_levels_say_whether_they_are_on(self):
+        for key, method, what in (("lumen auto volume", "ToggleAutoVolume", "Auto volume"),
+                                  ("lumen auto brightness", "ToggleAutoBrightness", "Auto brightness")):
+            for answer, said in (("true", f"{what} on."), ("false", f"{what} off."), ("", "Lumen didn't answer.")):
+                reply, calls = self.press(key, [(ONE, "Playing")], '{"type":"b","data":[%s]}' % answer)
+                self.assertEqual(reply, said)
+                self.assertEqual(calls[-1][-1], method)
+            # An older Lumen has no such thing.
+            self.assertEqual(self.press(key, [(ONE, "Playing")], code=1)[0], "Lumen didn't answer.")
 
     def test_skipping_the_intro_says_whether_there_was_one(self):
         for answer, said in (("true", "Intro skipped."), ("false", "No intro is playing."), ("", "Lumen didn't answer.")):
@@ -192,12 +208,14 @@ class LumenServerTests(unittest.TestCase):
     def test_the_library_comes_as_cards_too(self):
         cards = [{"key": "a" * 16, "kind": "series", "title": "Show", "count": 2, "cards": []}]
         self.players()
-        shelf = {"videos": [{"id": "abc1", "title": "Show", "label": "S01E01", "group": "Show", "path": "/home/me/s.mkv"}], "shelf": cards}
+        shelf = {"videos": [{"id": "abc1", "title": "Show", "label": "S01E01", "group": "Show", "path": "/home/me/s.mkv"}], "shelf": cards,
+                 "version": "0.2.0"}
         done = subprocess.CompletedProcess([], 0, stdout=json.dumps(shelf), stderr="")
         with mock.patch.object(mobile_bridge, "_run", return_value=done), \
              mock.patch.object(mobile_bridge.shutil, "which", return_value="/usr/bin/lumen"):
             answer = self.ask("GET", "/lumen/library").read()
         self.assertEqual(json.loads(answer)["shelf"], cards)
+        self.assertEqual(json.loads(answer)["version"], "0.2.0")
         self.assertNotIn(b"/home/me", answer)
 
     def fake_lumen(self, script):
