@@ -1837,26 +1837,32 @@ _PWA_HTML = r"""<!DOCTYPE html>
   .lumen-card:active .lumen-poster { opacity: 0.7; }
   .lumen-card:focus-visible { outline: none; }
   .lumen-card.current .lumen-poster, .lumen-card:focus-visible .lumen-poster { box-shadow: 0 0 0 2px var(--chassis), 0 0 0 4px var(--accent); }
-  .lumen-card b, .lumen-card small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .lumen-card b { margin-top: 6px; font-size: 0.8rem; font-weight: 500; line-height: 1.3; }
+  /* Two rows for a name, or one with how many there are of it below. */
+  .lumen-card b {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: 2.6em; margin-top: 6px;
+    overflow: hidden; overflow-wrap: anywhere; font-size: 0.8rem; font-weight: 500; line-height: 1.3;
+  }
+  .lumen-card.counted b { -webkit-line-clamp: 1; min-height: 1.3em; }
   .lumen-card.current b { font-weight: 700; }
-  .lumen-card small { min-height: 1.3em; font-size: 0.72rem; line-height: 1.3; color: var(--text-muted); }
-  .lumen-shelf.wide small { display: none; }
+  .lumen-card small { display: none; font-size: 0.72rem; line-height: 1.3; color: var(--text-muted); }
+  .lumen-card.counted small { display: block; }
   .lumen-list .lumen-credit { margin: 4px 0 10px; font-size: 0.74rem; }
-  /* The page of a film or series, above its seasons. */
+  /* The page of a film or series, above its seasons. The versions of a film
+     are what to play, so they come before all there is to read. */
   .lumen-about { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px 14px; padding: 6px 3px 10px; font-size: 0.86rem; line-height: 1.45; overflow-wrap: anywhere; }
   .lumen-about > div { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-  .lumen-about > .all { grid-column: 1 / 3; }
+  .lumen-about > .all, .lumen-about > .lumen-shelf { grid-column: 1 / 3; }
+  .lumen-about > .lumen-shelf { display: grid; gap: 14px 10px; padding: 0; }
   .lumen-about [hidden] { display: none !important; }
-  .lumen-about .lumen-poster { align-self: start; }
+  .lumen-about > .lumen-poster { align-self: start; }
   .lumen-about h3 { margin: 0; font-size: 1.1rem; line-height: 1.25; }
   .lumen-about .facts { display: flex; flex-wrap: wrap; gap: 3px 10px; color: var(--text-muted); }
   .lumen-about .facts .age { padding: 0 6px; border: 1px solid var(--text-muted); border-radius: 3px; }
   .lumen-about .genres, .lumen-about .more-soon, .lumen-about dd { color: var(--text-muted); }
   .lumen-about .does { display: flex; align-items: center; gap: 4px; }
   .lumen-about .play { min-width: 96px; background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-  .lumen-about .lumen-more { position: static; align-items: center; justify-content: center; }
-  .lumen-about .lumen-more svg { background: none; fill: var(--text); }
+  .lumen-about .does .lumen-more { position: static; align-items: center; justify-content: center; }
+  .lumen-about .does .lumen-more svg { background: none; fill: var(--text); }
   .lumen-about dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px 12px; margin: 0; }
   .lumen-about dt, .lumen-about dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lumen-about dd { font-size: 0.78rem; }
@@ -6044,7 +6050,7 @@ setProfile(savedProfile);
     stopPage();
   }
 
-  // --- the library as posters: series and films, then seasons, then episodes ---
+  // --- the library as posters: series and films, then seasons or versions, then episodes ---
   const MARKS = {
     film: '<path d="M4 4h16v16H4zM8 4v16M16 4v16M4 8h4M4 12h4M4 16h4M16 8h4M16 12h4M16 16h4"/>',
     folder: '<path d="M3 6h6l2 2h10v11H3z"/>',
@@ -6101,6 +6107,8 @@ setProfile(savedProfile);
   function paintCard(card, b) {
     const name = nameOf(card), detail = detailOf(card), picture = posters.get(card.key);
     b.querySelector('b').textContent = name;
+    // A season's name is short. The years are on the page of a film or series.
+    b.classList.toggle('counted', card.kind === 'season');
     b.querySelector('small').textContent = detail;
     b.setAttribute('aria-label', [name, detail, starsOf(card), seen(card) && 'watched'].filter(Boolean).join(', '));
     const img = b.querySelector('img');
@@ -6148,16 +6156,17 @@ setProfile(savedProfile);
     list.textContent = '';
     const grid = document.createElement('div');
     grid.className = 'lumen-shelf';
-    grid.classList.toggle('wide', trail.length > 0 && cards.length > 0 && ['episode', 'video'].includes(cards[0].kind));
+    grid.classList.toggle('wide', trail.length > 0 && cards.length > 0 && ['episode', 'video', 'version'].includes(cards[0].kind));
     const now = state && state.id;
     cards.forEach(card => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'lumen-card';
       b.dataset.key = card.key;
-      const mark = {film: 'film', video: 'film', folder: 'folder'}[card.kind] || 'series';
+      const mark = {film: 'film', video: 'film', version: 'film', folder: 'folder'}[card.kind] || 'series';
       b.innerHTML = '<span class="lumen-poster"><svg viewBox="0 0 24 24" aria-hidden="true">' + MARKS[mark] + '</svg><img alt="" hidden></span><b></b><small></small>';
-      if (card.count || seen(card)) {
+      // The versions of a film are one thing to watch.
+      if (card.count && card.kind !== 'film' || seen(card)) {
         const count = document.createElement('em');
         count.textContent = badgeOf(card);
         b.firstChild.appendChild(count);
@@ -6193,7 +6202,9 @@ setProfile(savedProfile);
       watcher.observe(b);
     });
     showPage();
-    if (cards.length) list.appendChild(grid);
+    const page = pageOf();
+    if (cards.length && page && page.kind === 'film') list.querySelector('.lumen-about .all').before(grid);
+    else if (cards.length) list.appendChild(grid);
     paintHeading();
     paintCredit();
     const there = shownCards.get(key), playing = grid.querySelector('.current');
@@ -6232,7 +6243,8 @@ setProfile(savedProfile);
       + '<div class="all"><div class="plot"></div><div class="more-soon">Looking for more about it…</div><div class="makers"></div>'
       + '<b class="cast">Cast</b><dl></dl></div>';
     const play = about.querySelector('.play'), more = about.querySelector('.lumen-more');
-    play.hidden = !film;
+    // One in more than one version has those to choose from.
+    play.hidden = !film || !!card.cards;
     play.addEventListener('click', () => playCard(card));
     more.hidden = !edits;
     more.setAttribute('aria-label', 'More for ' + nameOf(card));
